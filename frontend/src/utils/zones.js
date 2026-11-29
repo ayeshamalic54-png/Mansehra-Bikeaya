@@ -21,7 +21,14 @@ export function getZoneCity(zone) {
   if (tag.startsWith('Abbottabad') || tag === 'Galyat Hills') return 'Abbottabad';
   if (name.startsWith('Haripur')) return 'Haripur';
   if (name.startsWith('Battagram')) return 'Battagram';
-  if (name.startsWith('Islamabad') || tag === 'Airport Transfer') return 'Islamabad Airport';
+  if (
+    name.startsWith('Islamabad') ||
+    tag === 'Airport Transfer' ||
+    tag === 'Islamabad Corridor' ||
+    tag === 'Islamabad Center'
+  ) {
+    return 'Islamabad Airport';
+  }
   return 'Mansehra';
 }
 

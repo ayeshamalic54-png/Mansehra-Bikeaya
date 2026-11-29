@@ -24,6 +24,7 @@ import { useAuth } from '../context/AuthContext';
 import { CaptainPhotoUploads } from '../components/CaptainPhotoUploads';
 import { CustomerHistoryBadge } from '../components/CustomerHistoryBadge';
 import { EmergencySosModal } from '../components/EmergencySosModal';
+import { PlacesDirectory } from '../components/PlacesDirectory';
 import { ReferralCard } from '../components/ReferralCard';
 import { SafarGoMap } from '../components/SafarGoMap';
 import { SafarGoPayBox } from '../components/SafarGoPayBox';
@@ -1462,6 +1463,18 @@ export function RiderApp({ onOpenDownloads }) {
                 })()}
               </div>
             )}
+
+            <PlacesDirectory
+              mode="rider"
+              zones={bootstrap.zones}
+              activeRiderZoneName={rp?.zone_name || ''}
+              onSelectPlace={(place) => {
+                if (place?.lat != null && place?.lng != null) {
+                  setShowLocationPicker(true);
+                  pushRiderLocation(place.lat, place.lng, 'manual');
+                }
+              }}
+            />
 
             {needsTopup && renderTopupPackageCard({ compact: true })}
 

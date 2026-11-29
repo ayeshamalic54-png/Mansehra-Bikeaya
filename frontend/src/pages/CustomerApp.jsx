@@ -24,6 +24,7 @@ import { useAuth } from '../context/AuthContext';
 import { BrandLogo } from '../components/BrandLogo';
 import { EmergencySosModal } from '../components/EmergencySosModal';
 import { InteractiveRoutePicker } from '../components/InteractiveRoutePicker';
+import { PlacesDirectory } from '../components/PlacesDirectory';
 import { ReferralCard } from '../components/ReferralCard';
 import { SafarGoMap } from '../components/SafarGoMap';
 import { SafarGoPayBox } from '../components/SafarGoPayBox';
@@ -894,6 +895,27 @@ export function CustomerApp({ onOpenDownloads }) {
                 }}
               />
             </div>
+
+            {/* Colorful Interactive Directory of Mansehra, Abbottabad, Haripur & Airport Places */}
+            <PlacesDirectory
+              mode="customer"
+              zones={bootstrap.zones}
+              pickupZoneName={pickupZone}
+              dropZoneName={dropZone}
+              onSelectPlace={(place, side) => {
+                if (side === 'pickup') {
+                  setPickupLat(place.lat);
+                  setPickupLng(place.lng);
+                  setPickupZone(place.name);
+                  setPickupAddress(place.shortName || place.name);
+                } else {
+                  setDropLat(place.lat);
+                  setDropLng(place.lng);
+                  setDropZone(place.name);
+                  setDropAddress(place.shortName || place.name);
+                }
+              }}
+            />
 
             {/* Clean Ride Options Card (Distance auto-computed from Map!) */}
             <div className="bg-white border border-slate-200/80 rounded-3xl p-4 sm:p-5 space-y-3 text-xs">

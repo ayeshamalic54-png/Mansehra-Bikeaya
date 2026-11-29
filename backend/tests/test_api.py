@@ -47,14 +47,20 @@ def test_health_and_bootstrap(client):
     assert {"bike_ride", "car_ride", "parcel", "errand"}.issubset(rule_types)
     zone_names = " | ".join(z["name"] for z in data["zones"])
     for hub in (
+        "Mansehra — Baidra Chowk",
+        "Mansehra — Baidra Village (West Baidra Rd)",
+        "Mansehra — Faisal Colony",
         "Abbottabad — Mandian / KKH",
         "Abbottabad — Supply Bazar",
         "Abbottabad — Jinnahabad",
         "Mansehra — Kashmir Road",
         "Mansehra — Balakot / Garhi Habibullah",
-        "Haripur",
+        "Haripur — Siddique-e-Akbar Chowk / Bazar",
+        "Haripur — Khalabat Township",
+        "Haripur — Hattar Industrial Estate",
         "Battagram",
         "Islamabad Airport",
+        "Islamabad Airport — Zero Point / G-7",
     ):
         assert hub in zone_names
     assert len(data["releases"]) == 2
