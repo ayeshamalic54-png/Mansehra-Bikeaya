@@ -2644,6 +2644,73 @@ def test_admin_discord_notifications_and_secret_masking(client, monkeypatch):
         client.delete(f"/api/admin/customers/{cust_id}", headers=_auth_header(admin_token))
 
 
+def test_admin_lightweight_riders_docs_and_gzip(client):
+    admin_login = client.post(
+        "/api/auth/login",
+        json={"phone_or_email": "03139620729", "password": "superadmin99"},
+    )
+    assert admin_login.status_code == 200
+    admin_token = admin_login.json()["access_token"]
+
+    # GZip compression active for JSON responses >= 500 bytes
+    boot = client.get("/api/public/bootstrap", headers={"Accept-Encoding": "gzip"})
+    assert boot.status_code == 200
+    assert boot.headers.get("content-encoding") == "gzip"
+
+    # Full default /api/admin/riders remains backward-compatible
+    full_res = client.get("/api/admin/riders", headers=_auth_header(admin_token))
+    assert full_res.status_code == 200
+    full_riders = full_res.json()
+    assert len(full_riders) >= 1
+    first = full_riders[0]
+    assert first["photos_loaded"] is True
+    assert first["trips_loaded"] is True
+
+    # Lightweight mode omits heavy photo blobs & full trips while preserving docs_count + km totals
+    lite_res = client.get(
+        "/api/admin/riders?include_photos=false&include_trips=false",
+        headers=_auth_header(admin_token),
+    )
+    assert lite_res.status_code == 200
+    lite_riders = lite_res.json()
+    assert len(lite_riders) == len(full_riders)
+    lite_match = next(r for r in lite_riders if r["id"] == first["id"])
+    assert lite_match["photos_loaded"] is False
+    assert lite_match["trips_loaded"] is False
+    assert lite_match["rider_photo"] is None
+    assert lite_match["vehicle_photo"] is None
+    assert lite_match["cnic_front_photo"] is None
+    assert lite_match["cnic_back_photo"] is None
+    assert lite_match["recent_trips"] == []
+    assert lite_match["docs_count"] == first["docs_count"]
+    assert lite_match["total_distance_km"] == first["total_distance_km"]
+
+    # On-demand single-captain docs & trips endpoint returns full photos & recent_trips
+    docs_res = client.get(
+        f"/api/admin/riders/{first['id']}/docs",
+        headers=_auth_header(admin_token),
+    )
+    assert docs_res.status_code == 200
+    docs = docs_res.json()
+    assert docs["id"] == first["id"]
+    assert docs["photos_loaded"] is True
+    assert docs["trips_loaded"] is True
+    assert docs["docs_count"] == first["docs_count"]
+    assert docs["rider_photo"] == first["rider_photo"]
+    assert docs["total_distance_km"] == first["total_distance_km"]
+
+    # Overview returns KPIs & recent bookings without deferred base64 rider photos
+    ov_res = client.get("/api/admin/overview", headers=_auth_header(admin_token))
+    assert ov_res.status_code == 200
+    ov = ov_res.json()
+    assert "kpis" in ov
+    for bk in ov.get("recent_bookings", []):
+        if bk.get("rider"):
+            assert bk["rider"]["rider_photo"] is None
+            assert bk["rider"]["vehicle_photo"] is None
+
+
+
 
 
 

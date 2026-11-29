@@ -1,7 +1,7 @@
 from datetime import datetime, time, timedelta, timezone
 from typing import Optional
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile, status
-from sqlalchemy import func
+from sqlalchemy import case, func
 from sqlalchemy.orm import Session, defer, joinedload
 from app.auth import hash_password, require_roles
 from app.database import get_db
@@ -89,6 +89,33 @@ def _as_utc(dt: datetime) -> datetime:
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
+def _serialize_recent_trip(b: Booking) -> dict:
+    return {
+        "id": b.id,
+        "booking_code": b.booking_code,
+        "service_type": b.service_type,
+        "pickup_zone": b.pickup_zone,
+        "drop_zone": b.drop_zone,
+        "distance_km": b.distance_km,
+        "final_fare": b.final_fare,
+        "rider_earning": b.rider_earning,
+        "commission_amount": b.commission_amount,
+        "status": b.status,
+        "created_at": b.created_at,
+    }
+
+
+def _rider_doc_flags(rp: Optional[RiderProfile]) -> tuple[bool, bool, bool, bool]:
+    if not rp:
+        return (False, False, False, False)
+    return (
+        bool((getattr(rp, "rider_photo", None) or "").strip()),
+        bool((getattr(rp, "vehicle_photo", None) or "").strip()),
+        bool((getattr(rp, "cnic_front_photo", None) or "").strip()),
+        bool((getattr(rp, "cnic_back_photo", None) or "").strip()),
+    )
+
+
 @router.get("/overview")
 def admin_overview(
     current_user: User = Depends(require_roles("admin")),
@@ -98,15 +125,25 @@ def admin_overview(
     today_pkt = now_pkt.date()
     today_start = datetime.combine(today_pkt, time.min, tzinfo=now_pkt.tzinfo).astimezone(timezone.utc)
 
-    all_bookings = db.query(Booking).all()
-    today_bookings = [b for b in all_bookings if _as_utc(b.created_at) >= today_start]
-    completed_all = [b for b in all_bookings if b.status == "completed"]
+    booking_stats = (
+        db.query(
+            Booking.status,
+            Booking.distance_km,
+            Booking.final_fare,
+            Booking.commission_amount,
+            Booking.created_at,
+            Booking.completed_at,
+        )
+        .all()
+    )
+    today_bookings = [b for b in booking_stats if _as_utc(b.created_at) >= today_start]
+    completed_all = [b for b in booking_stats if b.status == "completed"]
     completed_today = [
         b for b in completed_all if _as_utc(b.completed_at or b.created_at) >= today_start
     ]
 
-    pending_count = sum(1 for b in all_bookings if b.status == "pending")
-    active_count = sum(1 for b in all_bookings if b.status in ("assigned", "arrived", "in_progress"))
+    pending_count = sum(1 for b in booking_stats if b.status == "pending")
+    active_count = sum(1 for b in booking_stats if b.status in ("assigned", "arrived", "in_progress"))
 
     riders = (
         db.query(RiderProfile)
@@ -136,13 +173,29 @@ def admin_overview(
         if r.balance_due_to_admin > r.credit_limit
     ]
 
-    total_expenses = round(db.query(func.coalesce(func.sum(AdminExpense.amount), 0.0)).scalar() or 0.0, 2)
+    total_exp_raw, today_exp_raw = db.query(
+        func.coalesce(func.sum(AdminExpense.amount), 0.0),
+        func.coalesce(
+            func.sum(case((AdminExpense.expense_date == today_pkt, AdminExpense.amount), else_=0.0)),
+            0.0,
+        ),
+    ).one()
+    total_expenses = round(float(total_exp_raw or 0.0), 2)
+    today_expenses = round(float(today_exp_raw or 0.0), 2)
     total_commission = round(sum(b.commission_amount for b in completed_all), 2)
-    approved_topups = (
-        db.query(RiderTopupRequest)
-        .filter(RiderTopupRequest.status == "approved")
+
+    topup_rows = (
+        db.query(
+            RiderTopupRequest.status,
+            RiderTopupRequest.amount,
+            RiderTopupRequest.created_at,
+            RiderTopupRequest.reviewed_at,
+        )
+        .filter(RiderTopupRequest.status.in_(["approved", "pending"]))
         .all()
     )
+    approved_topups = [t for t in topup_rows if t.status == "approved"]
+    pending_topup_count = sum(1 for t in topup_rows if t.status == "pending")
     all_time_topups = round(sum(t.amount for t in approved_topups), 2)
     today_topups = round(
         sum(
@@ -156,28 +209,37 @@ def admin_overview(
     today_gross = round(sum(b.final_fare for b in completed_today), 2)
     today_commission = round(sum(b.commission_amount for b in completed_today), 2)
     today_distance_km = round(sum(float(b.distance_km or 0.0) for b in completed_today), 2)
-    today_expenses = round(
-        db.query(func.coalesce(func.sum(AdminExpense.amount), 0.0))
-        .filter(AdminExpense.expense_date == today_pkt)
-        .scalar()
-        or 0.0,
-        2,
-    )
     today_net_profit = round(today_commission + today_topups - today_expenses, 2)
     net_profit = round(total_commission + all_time_topups - total_expenses, 2)
 
     recent_rows = (
-        db.query(Booking)
-        .options(joinedload(Booking.customer), joinedload(Booking.rider).joinedload(User.rider_profile))
+        booking_query_with_relations(db, include_photos=False)
         .order_by(Booking.created_at.desc())
         .limit(10)
         .all()
     )
 
     recent_history_map = build_customer_history_map(db, recent_rows)
+    has_pending_recent = any(b.status == "pending" and b.rider_id is None for b in recent_rows)
+    zone_coords_cache = (
+        {z.name: (z.lat, z.lng) for z in db.query(MansehraZone).all()}
+        if has_pending_recent
+        else {}
+    )
+    topup_required_cache = True
+    if has_pending_recent:
+        topup_setting = db.query(SystemSetting).filter(SystemSetting.key == "rider_topup_required").first()
+        if topup_setting and (topup_setting.value or "").strip().lower() in ("false", "0", "no", "off"):
+            topup_required_cache = False
+    active_rider_profiles = (
+        [rp for rp in riders if rp.user and rp.user.role == "rider" and rp.user.is_active]
+        if has_pending_recent
+        else []
+    )
+
     recent_serialized = []
     for b in recent_rows:
-        row = serialize_booking(b, customer_history_map=recent_history_map)
+        row = serialize_booking(b, customer_history_map=recent_history_map, include_rider_photos=False)
         if b.status == "pending" and b.rider_id is None:
             row["nearest_captains"] = find_nearest_captains_for_booking(
                 db,
@@ -187,6 +249,9 @@ def admin_overview(
                 b.pickup_zone,
                 limit=3,
                 include_phone=True,
+                preloaded_zones=zone_coords_cache,
+                preloaded_topup_required=topup_required_cache,
+                preloaded_rider_profiles=active_rider_profiles,
             )
         else:
             row["nearest_captains"] = []
@@ -195,7 +260,12 @@ def admin_overview(
     active_sos_rows = (
         db.query(EmergencySosAlert)
         .options(
-            joinedload(EmergencySosAlert.user).joinedload(User.rider_profile),
+            joinedload(EmergencySosAlert.user)
+            .joinedload(User.rider_profile)
+            .defer(RiderProfile.rider_photo)
+            .defer(RiderProfile.vehicle_photo)
+            .defer(RiderProfile.cnic_front_photo)
+            .defer(RiderProfile.cnic_back_photo),
             joinedload(EmergencySosAlert.booking).joinedload(Booking.customer),
         )
         .filter(EmergencySosAlert.status.in_(["active", "acknowledged"]))
@@ -224,7 +294,7 @@ def admin_overview(
             "online_riders_count": online_riders,
             "total_riders_count": len(riders),
             "pending_verification_count": pending_verification,
-            "pending_topup_count": db.query(RiderTopupRequest).filter(RiderTopupRequest.status == "pending").count(),
+            "pending_topup_count": pending_topup_count,
             "pending_settlement_count": db.query(RiderSettlementRequest).filter(RiderSettlementRequest.status == "pending").count(),
             "receivable_from_riders": receivable_from_riders,
             "payable_to_riders": payable_to_riders,
@@ -244,7 +314,7 @@ def list_all_bookings(
     current_user: User = Depends(require_roles("admin")),
     db: Session = Depends(get_db),
 ):
-    q = booking_query_with_relations(db)
+    q = booking_query_with_relations(db, include_photos=False)
     if status_filter:
         q = q.filter(Booking.status == status_filter)
     if service_type:
@@ -258,7 +328,7 @@ def list_all_bookings(
         )
     rows = q.order_by(Booking.created_at.desc()).limit(200).all()
     history_map = build_customer_history_map(db, rows)
-    return [serialize_booking(b, customer_history_map=history_map) for b in rows]
+    return [serialize_booking(b, customer_history_map=history_map, include_rider_photos=False) for b in rows]
 
 
 @router.post("/bookings/manual", status_code=status.HTTP_201_CREATED)
@@ -603,35 +673,87 @@ def admin_update_self(
 
 @router.get("/riders")
 def list_riders(
+    include_photos: bool = Query(True),
+    include_trips: bool = Query(True),
     current_user: User = Depends(require_roles("admin")),
     db: Session = Depends(get_db),
 ):
+    profile_loader = joinedload(User.rider_profile)
+    rider_opts = (
+        [
+            profile_loader.defer(RiderProfile.rider_photo),
+            profile_loader.defer(RiderProfile.vehicle_photo),
+            profile_loader.defer(RiderProfile.cnic_front_photo),
+            profile_loader.defer(RiderProfile.cnic_back_photo),
+        ]
+        if not include_photos
+        else [profile_loader]
+    )
     riders = (
         db.query(User)
-        .options(joinedload(User.rider_profile))
+        .options(*rider_opts)
         .filter(User.role == "rider")
         .order_by(User.created_at.desc())
         .all()
     )
     rider_ids = [u.id for u in riders]
     trips_by_rider: dict[int, list[Booking]] = {}
+    km_by_rider: dict[int, float] = {}
+    photo_flags_map: dict[int, tuple[bool, bool, bool, bool]] = {}
     if rider_ids:
-        all_rider_trips = (
-            db.query(Booking)
-            .filter(Booking.rider_id.in_(rider_ids))
-            .order_by(Booking.created_at.desc())
-            .all()
-        )
-        for bk in all_rider_trips:
-            trips_by_rider.setdefault(bk.rider_id, []).append(bk)
+        if include_trips:
+            all_rider_trips = (
+                db.query(Booking)
+                .filter(Booking.rider_id.in_(rider_ids))
+                .order_by(Booking.created_at.desc())
+                .all()
+            )
+            for bk in all_rider_trips:
+                trips_by_rider.setdefault(bk.rider_id, []).append(bk)
+        else:
+            km_rows = (
+                db.query(
+                    Booking.rider_id,
+                    func.coalesce(
+                        func.sum(case((Booking.status == "completed", Booking.distance_km), else_=0.0)),
+                        0.0,
+                    ),
+                )
+                .filter(Booking.rider_id.in_(rider_ids))
+                .group_by(Booking.rider_id)
+                .all()
+            )
+            for rid, total_km in km_rows:
+                km_by_rider[int(rid)] = round(float(total_km or 0.0), 1)
+
+        if not include_photos:
+            flag_rows = (
+                db.query(
+                    RiderProfile.user_id,
+                    func.length(func.coalesce(RiderProfile.rider_photo, "")) > 0,
+                    func.length(func.coalesce(RiderProfile.vehicle_photo, "")) > 0,
+                    func.length(func.coalesce(RiderProfile.cnic_front_photo, "")) > 0,
+                    func.length(func.coalesce(RiderProfile.cnic_back_photo, "")) > 0,
+                )
+                .filter(RiderProfile.user_id.in_(rider_ids))
+                .all()
+            )
+            for uid, has_rp, has_vp, has_cf, has_cb in flag_rows:
+                photo_flags_map[int(uid)] = (bool(has_rp), bool(has_vp), bool(has_cf), bool(has_cb))
 
     out = []
     for u in riders:
         rp = u.rider_profile
         r_trips = trips_by_rider.get(u.id, [])
-        completed_km = round(sum(float(b.distance_km or 0.0) for b in r_trips if b.status == "completed"), 1)
-        missing_docs = get_missing_captain_docs(rp)
+        completed_km = (
+            round(sum(float(b.distance_km or 0.0) for b in r_trips if b.status == "completed"), 1)
+            if include_trips
+            else km_by_rider.get(u.id, 0.0)
+        )
+        doc_flags = _rider_doc_flags(rp) if include_photos else photo_flags_map.get(u.id, (False, False, False, False))
+        missing_docs = get_missing_captain_docs(rp, photo_flags=doc_flags)
         has_docs = len(missing_docs) == 0
+        docs_count = sum(1 for flag in doc_flags if flag)
         is_verified = bool(rp and rp.is_verified)
         v_status = (getattr(rp, "verification_status", None) if rp else None) or (
             "verified" if is_verified else ("pending" if has_docs else "incomplete")
@@ -663,10 +785,17 @@ def list_riders(
                 "docs_submitted_at": getattr(rp, "docs_submitted_at", None) if rp else None,
                 "has_required_docs": has_docs,
                 "missing_required_docs": missing_docs,
-                "rider_photo": getattr(rp, "rider_photo", None) if rp else None,
-                "vehicle_photo": getattr(rp, "vehicle_photo", None) if rp else None,
-                "cnic_front_photo": getattr(rp, "cnic_front_photo", None) if rp else None,
-                "cnic_back_photo": getattr(rp, "cnic_back_photo", None) if rp else None,
+                "docs_count": docs_count,
+                "has_rider_photo": doc_flags[0],
+                "has_vehicle_photo": doc_flags[1],
+                "has_cnic_front_photo": doc_flags[2],
+                "has_cnic_back_photo": doc_flags[3],
+                "photos_loaded": include_photos,
+                "trips_loaded": include_trips,
+                "rider_photo": getattr(rp, "rider_photo", None) if (rp and include_photos) else None,
+                "vehicle_photo": getattr(rp, "vehicle_photo", None) if (rp and include_photos) else None,
+                "cnic_front_photo": getattr(rp, "cnic_front_photo", None) if (rp and include_photos) else None,
+                "cnic_back_photo": getattr(rp, "cnic_back_photo", None) if (rp and include_photos) else None,
                 "is_online": rp.is_online if rp else False,
                 "credit_limit": rp.credit_limit if rp else 1500.0,
                 "balance_due_to_admin": rp.balance_due_to_admin if rp else 0.0,
@@ -679,22 +808,7 @@ def list_riders(
                 "custom_commission_value": rp.custom_commission_value if rp else None,
                 "total_trips": rp.total_trips if rp else 0,
                 "total_distance_km": completed_km,
-                "recent_trips": [
-                    {
-                        "id": b.id,
-                        "booking_code": b.booking_code,
-                        "service_type": b.service_type,
-                        "pickup_zone": b.pickup_zone,
-                        "drop_zone": b.drop_zone,
-                        "distance_km": b.distance_km,
-                        "final_fare": b.final_fare,
-                        "rider_earning": b.rider_earning,
-                        "commission_amount": b.commission_amount,
-                        "status": b.status,
-                        "created_at": b.created_at,
-                    }
-                    for b in r_trips[:20]
-                ],
+                "recent_trips": [_serialize_recent_trip(b) for b in r_trips[:20]] if include_trips else [],
                 "total_gross_collected": rp.total_gross_collected if rp else 0.0,
                 "total_net_earned": rp.total_net_earned if rp else 0.0,
                 "total_commission_generated": rp.total_commission_generated if rp else 0.0,
@@ -703,6 +817,51 @@ def list_riders(
             }
         )
     return out
+
+
+@router.get("/riders/{rider_id}/docs")
+def get_rider_docs_and_trips(
+    rider_id: int,
+    current_user: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Fetch a single Captain's verification photos and recent trips on demand."""
+    u = (
+        db.query(User)
+        .options(joinedload(User.rider_profile))
+        .filter(User.id == rider_id, User.role == "rider")
+        .first()
+    )
+    if not u:
+        raise HTTPException(status_code=404, detail="Rider not found")
+    rp = u.rider_profile
+    doc_flags = _rider_doc_flags(rp)
+    missing_docs = get_missing_captain_docs(rp, photo_flags=doc_flags)
+    trips = (
+        db.query(Booking)
+        .filter(Booking.rider_id == u.id)
+        .order_by(Booking.created_at.desc())
+        .all()
+    )
+    completed_km = round(sum(float(b.distance_km or 0.0) for b in trips if b.status == "completed"), 1)
+    return {
+        "id": u.id,
+        "rider_photo": getattr(rp, "rider_photo", None) if rp else None,
+        "vehicle_photo": getattr(rp, "vehicle_photo", None) if rp else None,
+        "cnic_front_photo": getattr(rp, "cnic_front_photo", None) if rp else None,
+        "cnic_back_photo": getattr(rp, "cnic_back_photo", None) if rp else None,
+        "has_required_docs": len(missing_docs) == 0,
+        "missing_required_docs": missing_docs,
+        "docs_count": sum(1 for f in doc_flags if f),
+        "has_rider_photo": doc_flags[0],
+        "has_vehicle_photo": doc_flags[1],
+        "has_cnic_front_photo": doc_flags[2],
+        "has_cnic_back_photo": doc_flags[3],
+        "photos_loaded": True,
+        "trips_loaded": True,
+        "total_distance_km": completed_km,
+        "recent_trips": [_serialize_recent_trip(b) for b in trips[:20]],
+    }
 
 
 @router.post("/riders", status_code=status.HTTP_201_CREATED)

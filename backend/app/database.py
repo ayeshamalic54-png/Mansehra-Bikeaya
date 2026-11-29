@@ -8,9 +8,9 @@ if not DATABASE_URL:
 
 _engine_kwargs: dict = {
     "pool_pre_ping": True,
-    "pool_recycle": 300,
-    "pool_size": 5,
-    "max_overflow": 10,
+    "pool_recycle": 180,
+    "pool_size": 8,
+    "max_overflow": 12,
 }
 if DATABASE_URL.startswith("postgresql"):
     _engine_kwargs["connect_args"] = {"connect_timeout": 8}

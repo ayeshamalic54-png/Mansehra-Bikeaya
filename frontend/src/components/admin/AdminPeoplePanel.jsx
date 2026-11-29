@@ -12,6 +12,7 @@ export function AdminPeoplePanel({
   customers,
   zones,
   onReloadRiders,
+  onHydrateRiderDocs = null,
   onReloadCustomers,
   onNotify,
   settings = {},
@@ -21,6 +22,8 @@ export function AdminPeoplePanel({
   const [newPassword, setNewPassword] = useState('');
   const [tripsRiderId, setTripsRiderId] = useState(null);
   const [docsRiderId, setDocsRiderId] = useState(null);
+  const [hydratingRiderId, setHydratingRiderId] = useState(null);
+  const [loadingPrintPhotos, setLoadingPrintPhotos] = useState(false);
   const [rejectNote, setRejectNote] = useState('');
   const [showPrintRegister, setShowPrintRegister] = useState(false);
   const [showCustomerPrintRegister, setShowCustomerPrintRegister] = useState(false);
@@ -103,7 +106,52 @@ export function AdminPeoplePanel({
     });
   };
 
-  const openEditRiderModal = (r) => {
+  const ensureRiderHydrated = async (r) => {
+    if (!r || !onHydrateRiderDocs || (r.photos_loaded && r.trips_loaded)) {
+      return r;
+    }
+    setHydratingRiderId(r.id);
+    try {
+      const details = await onHydrateRiderDocs(r.id);
+      return details ? { ...r, ...details } : r;
+    } finally {
+      setHydratingRiderId((cur) => (cur === r.id ? null : cur));
+    }
+  };
+
+  const openDocsModal = async (r) => {
+    setDocsRiderId(r.id);
+    setRejectNote(r.verification_note || '');
+    await ensureRiderHydrated(r);
+  };
+
+  const handleToggleTrips = async (r) => {
+    if (tripsRiderId === r.id) {
+      setTripsRiderId(null);
+      return;
+    }
+    setTripsRiderId(r.id);
+    await ensureRiderHydrated(r);
+  };
+
+  const handleTogglePrintRegister = async () => {
+    if (showPrintRegister) {
+      setShowPrintRegister(false);
+      return;
+    }
+    const needsPhotos = riders.some((r) => !r.photos_loaded && (r.docs_count || 0) > 0);
+    if (needsPhotos && onReloadRiders) {
+      setLoadingPrintPhotos(true);
+      try {
+        await onReloadRiders({ includePhotos: true, includeTrips: false });
+      } finally {
+        setLoadingPrintPhotos(false);
+      }
+    }
+    setShowPrintRegister(true);
+  };
+
+  const openEditRiderModal = async (r) => {
     setEditRiderErr('');
     setEditingRiderId(r.id);
     setEditRiderForm({
@@ -135,6 +183,20 @@ export function AdminPeoplePanel({
       cnic_front_photo: r.cnic_front_photo || '',
       cnic_back_photo: r.cnic_back_photo || '',
     });
+    const hydrated = await ensureRiderHydrated(r);
+    if (hydrated && hydrated !== r) {
+      setEditRiderForm((prev) =>
+        prev
+          ? {
+              ...prev,
+              rider_photo: prev.rider_photo || hydrated.rider_photo || '',
+              vehicle_photo: prev.vehicle_photo || hydrated.vehicle_photo || '',
+              cnic_front_photo: prev.cnic_front_photo || hydrated.cnic_front_photo || '',
+              cnic_back_photo: prev.cnic_back_photo || hydrated.cnic_back_photo || '',
+            }
+          : prev
+      );
+    }
   };
 
   const handleSaveEditRiderModal = async (e) => {
@@ -388,6 +450,12 @@ export function AdminPeoplePanel({
                     </button>
                   </div>
 
+                  {hydratingRiderId === dr.id && (
+                    <div className="p-2.5 rounded-xl bg-sky-50 border border-sky-200 text-sky-900 text-[11px] font-bold">
+                      Loading Captain verification photos &amp; documents...
+                    </div>
+                  )}
+
                   <CaptainPhotoUploads
                     vehicleType={dr.vehicle_type || 'bike'}
                     photos={{
@@ -403,7 +471,11 @@ export function AdminPeoplePanel({
                           body: { [slotKey]: dataUrl },
                         });
                         onNotify(`Updated ${slotKey.replace(/_/g, ' ')} for ${dr.full_name}.`);
-                        onReloadRiders();
+                        if (onHydrateRiderDocs) {
+                          await onHydrateRiderDocs(dr.id);
+                        } else {
+                          onReloadRiders();
+                        }
                       } catch (err) {
                         onNotify(err.message, true);
                       }
@@ -411,7 +483,7 @@ export function AdminPeoplePanel({
                   />
 
                   <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
-                    {!allDocsComplete && (
+                    {!allDocsComplete && hydratingRiderId !== dr.id && dr.photos_loaded !== false && (
                       <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-[11px] font-bold">
                         Pending Documents Note — Missing: <span className="text-rose-700">{missingList.join(', ')}</span>
                         <div className="text-[10px] text-amber-800 mt-0.5">
@@ -783,10 +855,14 @@ export function AdminPeoplePanel({
                   </button>
                   <button
                     type="submit"
-                    disabled={savingEditRider}
+                    disabled={savingEditRider || hydratingRiderId === editingRiderId}
                     className="px-6 py-2.5 rounded-xl bg-[#009E4D] hover:bg-[#008741] text-white font-extrabold disabled:opacity-60"
                   >
-                    {savingEditRider ? 'Saving Changes...' : 'Save All Captain Changes'}
+                    {savingEditRider
+                      ? 'Saving Changes...'
+                      : hydratingRiderId === editingRiderId
+                      ? 'Loading Captain Photos...'
+                      : 'Save All Captain Changes'}
                   </button>
                 </div>
               </form>
@@ -952,11 +1028,16 @@ export function AdminPeoplePanel({
             </div>
             <button
               type="button"
-              onClick={() => setShowPrintRegister((v) => !v)}
-              className="px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-extrabold inline-flex items-center gap-2 shadow-xs"
+              disabled={loadingPrintPhotos}
+              onClick={handleTogglePrintRegister}
+              className="px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white font-extrabold inline-flex items-center gap-2 shadow-xs"
             >
               <Printer className="w-4 h-4 text-emerald-400" />
-              {showPrintRegister ? 'Back to Fleet Table' : 'Print Office Fleet List'}
+              {loadingPrintPhotos
+                ? 'Loading Photos for Print...'
+                : showPrintRegister
+                ? 'Back to Fleet Table'
+                : 'Print Office Fleet List'}
             </button>
           </div>
 
@@ -981,7 +1062,10 @@ export function AdminPeoplePanel({
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {riders.map((r) => {
-                  const docCount = [r.rider_photo, r.vehicle_photo, r.cnic_front_photo, r.cnic_back_photo].filter(Boolean).length;
+                  const docCount =
+                    typeof r.docs_count === 'number'
+                      ? r.docs_count
+                      : [r.rider_photo, r.vehicle_photo, r.cnic_front_photo, r.cnic_back_photo].filter(Boolean).length;
                   const canApproveRow = docCount === 4 && Boolean(r.has_required_docs && (r.cnic_number || '').trim() && (r.bike_model || '').trim() && (r.bike_plate || '').trim());
                   const isCar = r.vehicle_type === 'car';
                   return (
@@ -1022,10 +1106,7 @@ export function AdminPeoplePanel({
                         )}
                         <button
                           type="button"
-                          onClick={() => {
-                            setDocsRiderId(r.id);
-                            setRejectNote(r.verification_note || '');
-                          }}
+                          onClick={() => openDocsModal(r)}
                           className={`px-2 py-0.5 rounded-full font-bold border inline-flex items-center gap-1 ${
                             canApproveRow ? 'bg-teal-50 text-teal-800 border-teal-200' : 'bg-amber-50 text-amber-800 border-amber-200'
                           }`}
@@ -1038,13 +1119,15 @@ export function AdminPeoplePanel({
                     <td className="p-3.5 mono-num">
                       <div className="font-bold text-slate-900">{r.total_trips} trips · <span className="text-sky-700">{r.total_distance_km ?? 0} km</span></div>
                       <div className="text-amber-600 font-bold">★ {r.rating_avg}</div>
-                      {(r.recent_trips || []).length > 0 && (
+                      {((r.recent_trips || []).length > 0 || (r.total_trips || 0) > 0) && (
                         <button
                           type="button"
-                          onClick={() => setTripsRiderId(tripsRiderId === r.id ? null : r.id)}
+                          onClick={() => handleToggleTrips(r)}
                           className="mt-1 px-2 py-0.5 rounded-md bg-sky-50 border border-sky-200 text-sky-800 font-bold text-[10px] hover:bg-sky-100"
                         >
-                          {tripsRiderId === r.id ? 'Hide Trips' : `View Per-Trip km (${r.recent_trips.length})`}
+                          {tripsRiderId === r.id
+                            ? 'Hide Trips'
+                            : `View Per-Trip km (${(r.recent_trips || []).length || r.total_trips})`}
                         </button>
                       )}
                     </td>
@@ -1173,7 +1256,10 @@ export function AdminPeoplePanel({
                   </button>
                 </div>
                 <div className="divide-y divide-slate-100 max-h-72 overflow-y-auto">
-                  {(target.recent_trips || []).map((t) => (
+                  {hydratingRiderId === target.id && (target.recent_trips || []).length === 0 ? (
+                    <div className="py-4 text-xs font-bold text-sky-700">Loading per-trip distance records...</div>
+                  ) : (
+                  (target.recent_trips || []).map((t) => (
                     <div key={t.id} className="py-2.5 flex flex-wrap items-center justify-between gap-2">
                       <div>
                         <div className="font-bold text-slate-900 flex flex-wrap items-center gap-2">
@@ -1193,7 +1279,8 @@ export function AdminPeoplePanel({
                         </div>
                       </div>
                     </div>
-                  ))}
+                  ))
+                  )}
                 </div>
               </div>
             );

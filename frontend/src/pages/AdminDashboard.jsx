@@ -220,17 +220,49 @@ export function AdminDashboard({ onOpenDownloads }) {
     }
   };
 
-  const loadOverviewAndRiders = async () => {
+  const didMountRef = useRef(false);
+  const lastFilterRef = useRef(bookingStatusFilter);
+
+  const loadOverview = async () => {
     try {
-      const [ov, rd] = await Promise.all([
-        apiRequest('/api/admin/overview'),
-        apiRequest('/api/admin/riders'),
-      ]);
+      const ov = await apiRequest('/api/admin/overview');
       handleOverviewPayload(ov);
-      setRiders(rd);
     } catch (e) {
       notify(e.message, true);
     }
+  };
+
+  const loadRiders = async ({ includePhotos = false, includeTrips = false } = {}) => {
+    try {
+      const qs = new URLSearchParams({
+        include_photos: String(Boolean(includePhotos)),
+        include_trips: String(Boolean(includeTrips)),
+      });
+      const rd = await apiRequest(`/api/admin/riders?${qs.toString()}`);
+      setRiders(rd);
+      return rd;
+    } catch (e) {
+      notify(e.message, true);
+      return null;
+    }
+  };
+
+  const hydrateRiderDocs = async (riderId) => {
+    try {
+      const details = await apiRequest(`/api/admin/riders/${riderId}/docs`);
+      setRiders((prev) => prev.map((r) => (r.id === riderId ? { ...r, ...details } : r)));
+      return details;
+    } catch (e) {
+      notify(e.message, true);
+      return null;
+    }
+  };
+
+  const loadOverviewAndRiders = async () => {
+    await Promise.all([
+      loadOverview(),
+      loadRiders({ includePhotos: false, includeTrips: false }),
+    ]);
   };
 
   const loadBookings = async () => {
@@ -282,14 +314,39 @@ export function AdminDashboard({ onOpenDownloads }) {
   };
 
   useEffect(() => {
-    loadOverviewAndRiders();
-    if (subpage === 'dispatch') loadBookings();
-    if (subpage === 'customers') loadCustomers();
-    if (subpage === 'sos') loadSosAlerts();
-    if (subpage === 'livemap' || subpage === 'overview' || subpage === 'sos') {
+    if (!didMountRef.current) {
+      didMountRef.current = true;
+      loadOverview();
+      loadRiders({ includePhotos: false, includeTrips: false });
+      loadLiveMap();
+      loadSosAlerts();
+      return;
+    }
+    if (subpage === 'overview') {
+      loadOverview();
+      loadLiveMap();
+    } else if (subpage === 'dispatch') {
+      loadBookings();
+      if (riders.length === 0) loadRiders({ includePhotos: false, includeTrips: false });
+    } else if (subpage === 'riders') {
+      loadRiders({ includePhotos: false, includeTrips: false });
+    } else if (subpage === 'customers') {
+      loadCustomers();
+    } else if (subpage === 'sos') {
+      loadSosAlerts();
+      loadLiveMap();
+    } else if (subpage === 'livemap') {
       loadLiveMap();
     }
-  }, [subpage, bookingStatusFilter]);
+  }, [subpage]);
+
+  useEffect(() => {
+    if (lastFilterRef.current === bookingStatusFilter) return;
+    lastFilterRef.current = bookingStatusFilter;
+    if (subpage === 'dispatch') {
+      loadBookings();
+    }
+  }, [bookingStatusFilter]);
 
   useEffect(() => {
     const refreshOverview = async () => {
@@ -1599,7 +1656,8 @@ export function AdminDashboard({ onOpenDownloads }) {
               riders={riders}
               customers={customers}
               zones={bootstrap.zones || []}
-              onReloadRiders={loadOverviewAndRiders}
+              onReloadRiders={loadRiders}
+              onHydrateRiderDocs={hydrateRiderDocs}
               onReloadCustomers={loadCustomers}
               onNotify={notify}
               settings={bootstrap?.settings || {}}

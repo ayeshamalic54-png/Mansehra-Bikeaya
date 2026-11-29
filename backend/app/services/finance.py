@@ -141,31 +141,52 @@ def find_nearest_captains_for_booking(
     pickup_zone: Optional[str] = None,
     limit: int = 3,
     include_phone: bool = False,
+    preloaded_zones: Optional[dict[str, tuple[Optional[float], Optional[float]]]] = None,
+    preloaded_topup_required: Optional[bool] = None,
+    preloaded_rider_profiles: Optional[list[RiderProfile]] = None,
 ) -> list[dict]:
     """Return nearest online verified matching Captains ranked ascending by live GPS distance."""
     p_lat, p_lng = pickup_lat, pickup_lng
     if (p_lat is None or p_lng is None) and pickup_zone:
-        z = db.query(MansehraZone).filter(MansehraZone.name == pickup_zone).first()
-        if z and z.lat is not None and z.lng is not None:
-            p_lat, p_lng = z.lat, z.lng
+        if preloaded_zones is not None:
+            z_coords = preloaded_zones.get(pickup_zone)
+            if z_coords and z_coords[0] is not None and z_coords[1] is not None:
+                p_lat, p_lng = z_coords
+        else:
+            z = db.query(MansehraZone).filter(MansehraZone.name == pickup_zone).first()
+            if z and z.lat is not None and z.lng is not None:
+                p_lat, p_lng = z.lat, z.lng
     if p_lat is None or p_lng is None:
         return []
 
-    from sqlalchemy.orm import joinedload
+    from sqlalchemy.orm import defer, joinedload
 
-    topup_setting = db.query(SystemSetting).filter(SystemSetting.key == "rider_topup_required").first()
-    topup_required = _parse_bool_setting(topup_setting.value if topup_setting else None, default=True)
+    if preloaded_topup_required is not None:
+        topup_required = preloaded_topup_required
+    else:
+        topup_setting = db.query(SystemSetting).filter(SystemSetting.key == "rider_topup_required").first()
+        topup_required = _parse_bool_setting(topup_setting.value if topup_setting else None, default=True)
 
-    captains = (
-        db.query(User)
-        .options(joinedload(User.rider_profile))
-        .filter(User.role == "rider", User.is_active.is_(True))
-        .all()
-    )
+    if preloaded_rider_profiles is not None:
+        rider_profiles = preloaded_rider_profiles
+    else:
+        rider_profiles = (
+            db.query(RiderProfile)
+            .join(User, RiderProfile.user_id == User.id)
+            .options(
+                joinedload(RiderProfile.user),
+                defer(RiderProfile.rider_photo),
+                defer(RiderProfile.vehicle_photo),
+                defer(RiderProfile.cnic_front_photo),
+                defer(RiderProfile.cnic_back_photo),
+            )
+            .filter(User.role == "rider", User.is_active.is_(True))
+            .all()
+        )
     ranked = []
-    for u in captains:
-        rp = u.rider_profile
-        if not rp or not rp.is_verified or not rp.is_online:
+    for rp in rider_profiles:
+        u = rp.user if rp else None
+        if not u or not u.is_active or not rp.is_verified or not rp.is_online:
             continue
         is_exempt = bool(getattr(rp, "is_topup_exempt", False))
         if topup_required and not is_exempt and int(rp.remaining_paid_rides or 0) <= 0:

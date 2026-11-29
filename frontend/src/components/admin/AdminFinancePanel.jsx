@@ -91,21 +91,27 @@ export function AdminFinancePanel({ subpage, onNotify, onRefreshBootstrap }) {
   const [editingLedgerId, setEditingLedgerId] = useState(null);
   const [ledgerNoteDraft, setLedgerNoteDraft] = useState('');
 
-  const loadFinanceData = async () => {
+  const loadFinanceData = async (targetSubpage = subpage) => {
     try {
-      const [bal, led, exp, prc, reqs, topups, refs] = await Promise.all([
+      if (targetSubpage === 'expenses') {
+        const exp = await apiRequest('/api/finance/expenses');
+        setExpenses(exp);
+        return;
+      }
+      if (targetSubpage === 'pricing') {
+        const prc = await apiRequest('/api/admin/pricing');
+        setPricing(prc);
+        return;
+      }
+      const [bal, led, reqs, topups, refs] = await Promise.all([
         apiRequest('/api/finance/rider-balances'),
         apiRequest('/api/finance/ledger'),
-        apiRequest('/api/finance/expenses'),
-        apiRequest('/api/admin/pricing'),
         apiRequest('/api/finance/settlement-requests'),
         apiRequest('/api/finance/topup-requests'),
         apiRequest('/api/admin/referrals').catch(() => ({ summary: {}, items: [] })),
       ]);
       setBalances(bal);
       setLedger(led);
-      setExpenses(exp);
-      setPricing(prc);
       setSettlementRequests(reqs);
       setTopupRequests(topups || []);
       setReferralAudit(refs || { summary: {}, items: [] });

@@ -17,7 +17,7 @@ def clean_image_data_uri(raw: Optional[str]) -> Optional[str]:
     return val
 
 
-def get_missing_captain_docs(rp) -> list[str]:
+def get_missing_captain_docs(rp, photo_flags: Optional[tuple[bool, bool, bool, bool]] = None) -> list[str]:
     """Return human-readable list of missing required Captain verification documents."""
     if not rp:
         return [
@@ -31,13 +31,20 @@ def get_missing_captain_docs(rp) -> list[str]:
         ]
     missing = []
     vehicle_label = "Car Photo" if getattr(rp, "vehicle_type", "bike") == "car" else "Bike Photo"
-    if not (getattr(rp, "rider_photo", None) or "").strip():
+    if photo_flags is not None:
+        has_rp, has_vp, has_cf, has_cb = photo_flags
+    else:
+        has_rp = bool((getattr(rp, "rider_photo", None) or "").strip())
+        has_vp = bool((getattr(rp, "vehicle_photo", None) or "").strip())
+        has_cf = bool((getattr(rp, "cnic_front_photo", None) or "").strip())
+        has_cb = bool((getattr(rp, "cnic_back_photo", None) or "").strip())
+    if not has_rp:
         missing.append("Captain Selfie / Photo")
-    if not (getattr(rp, "vehicle_photo", None) or "").strip():
+    if not has_vp:
         missing.append(vehicle_label)
-    if not (getattr(rp, "cnic_front_photo", None) or "").strip():
+    if not has_cf:
         missing.append("CNIC Front Photo")
-    if not (getattr(rp, "cnic_back_photo", None) or "").strip():
+    if not has_cb:
         missing.append("CNIC Back / Driving License Photo")
     if not (getattr(rp, "cnic_number", None) or "").strip():
         missing.append("CNIC Number")

@@ -2,7 +2,7 @@ from collections import defaultdict
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import func
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session, defer, joinedload
 from app.auth import get_current_user, require_roles
 from app.database import get_db
 from app.models import (
@@ -40,15 +40,29 @@ def generate_booking_code(db: Session) -> str:
     return f"MNS-{1001 + max_id}"
 
 
-def booking_query_with_relations(db: Session):
-    return db.query(Booking).options(
+def booking_query_with_relations(db: Session, include_photos: bool = True):
+    rider_profile_loader = joinedload(Booking.rider).joinedload(User.rider_profile)
+    offer_profile_loader = joinedload(Booking.offers).joinedload(RideOffer.rider).joinedload(User.rider_profile)
+    opts = [
         joinedload(Booking.customer),
-        joinedload(Booking.rider).joinedload(User.rider_profile),
-        joinedload(Booking.offers).joinedload(RideOffer.rider).joinedload(User.rider_profile),
-    )
+        rider_profile_loader.defer(RiderProfile.cnic_front_photo),
+        rider_profile_loader.defer(RiderProfile.cnic_back_photo),
+        offer_profile_loader.defer(RiderProfile.cnic_front_photo),
+        offer_profile_loader.defer(RiderProfile.cnic_back_photo),
+    ]
+    if not include_photos:
+        opts.extend(
+            [
+                rider_profile_loader.defer(RiderProfile.rider_photo),
+                rider_profile_loader.defer(RiderProfile.vehicle_photo),
+                offer_profile_loader.defer(RiderProfile.rider_photo),
+                offer_profile_loader.defer(RiderProfile.vehicle_photo),
+            ]
+        )
+    return db.query(Booking).options(*opts)
 
 
-def serialize_offer(o: RideOffer) -> dict:
+def serialize_offer(o: RideOffer, include_rider_photos: bool = True) -> dict:
     r = o.rider
     rp = r.rider_profile if r else None
     return {
@@ -70,8 +84,8 @@ def serialize_offer(o: RideOffer) -> dict:
             "rating_avg": rp.rating_avg if rp else 5.0,
             "total_trips": rp.total_trips if rp else 0,
             "is_verified": bool(rp.is_verified) if rp else False,
-            "rider_photo": rp.rider_photo if rp else None,
-            "vehicle_photo": rp.vehicle_photo if rp else None,
+            "rider_photo": rp.rider_photo if (rp and include_rider_photos) else None,
+            "vehicle_photo": rp.vehicle_photo if (rp and include_rider_photos) else None,
         }
         if r
         else None,
@@ -142,6 +156,7 @@ def serialize_booking(
     b: Booking,
     db: Optional[Session] = None,
     customer_history_map: Optional[dict[int, dict]] = None,
+    include_rider_photos: bool = True,
 ) -> dict:
     rider_info = None
     if b.rider:
@@ -156,14 +171,14 @@ def serialize_booking(
             "rating_avg": rp.rating_avg if rp else 5.0,
             "total_trips": rp.total_trips if rp else 0,
             "is_verified": bool(rp.is_verified) if rp else False,
-            "rider_photo": rp.rider_photo if rp else None,
-            "vehicle_photo": rp.vehicle_photo if rp else None,
+            "rider_photo": rp.rider_photo if (rp and include_rider_photos) else None,
+            "vehicle_photo": rp.vehicle_photo if (rp and include_rider_photos) else None,
             "current_lat": rp.current_lat if rp else None,
             "current_lng": rp.current_lng if rp else None,
             "location_updated_at": rp.location_updated_at if rp else None,
         }
     active_offers = [
-        serialize_offer(o)
+        serialize_offer(o, include_rider_photos=include_rider_photos)
         for o in sorted(
             (b.offers or []),
             key=lambda x: (0 if x.status == "pending" else 1, x.offered_fare, x.created_at),
