@@ -48,6 +48,9 @@ def test_health_and_bootstrap(client):
     zone_names = " | ".join(z["name"] for z in data["zones"])
     for hub in (
         "Mansehra — Baidra Chowk",
+        "Mansehra — Pakhwal Chowk",
+        "Mansehra — Pakhwalan (Pakhwal Chowk)",
+        "Mansehra — Potha (Pakhwal / Ghazikot)",
         "Mansehra — Baidra Village (West Baidra Rd)",
         "Mansehra — Faisal Colony",
         "Abbottabad — Mandian / KKH",

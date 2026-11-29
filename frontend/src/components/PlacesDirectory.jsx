@@ -5,15 +5,19 @@ import {
   ChevronUp,
   Compass,
   Crosshair,
+  FileText,
   GraduationCap,
+  LayoutGrid,
   MapPin,
   Navigation,
   Plane,
+  Printer,
   Route,
   Search,
   Sparkles,
   X,
 } from 'lucide-react';
+import { BrandLogo } from './BrandLogo';
 import { LOCAL_LANDMARKS } from '../utils/geo';
 import { getZoneCity } from '../utils/zones';
 
@@ -138,6 +142,7 @@ export function PlacesDirectory({
   defaultExpanded = true,
 }) {
   const [expanded, setExpanded] = useState(defaultExpanded);
+  const [viewMode, setViewMode] = useState('cards'); // 'cards' | 'written'
   const [cityTab, setCityTab] = useState('mansehra');
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -201,6 +206,52 @@ export function PlacesDirectory({
     });
   }, [catalog, cityTab, categoryFilter, searchQuery]);
 
+  const writtenCitySections = useMemo(() => {
+    const orderedCities = [
+      { id: 'mansehra', title: '1. Mansehra City & Surrounding Areas', badge: 'Main City Hub', tone: 'border-emerald-200 bg-emerald-50/60 text-emerald-950' },
+      { id: 'abbottabad', title: '2. Abbottabad City, Cantt & Surroundings', badge: 'Hazara Division', tone: 'border-sky-200 bg-sky-50/60 text-sky-950' },
+      { id: 'haripur', title: '3. Haripur City, Chowks & Industrial Areas', badge: 'GT Rd & M-15', tone: 'border-violet-200 bg-violet-50/60 text-violet-950' },
+      { id: 'islamabad', title: '4. Islamabad Airport & Motorway Corridor', badge: 'Airport & Link', tone: 'border-amber-200 bg-amber-50/60 text-amber-950' },
+    ];
+    const subOrder = [
+      { id: 'chowk', label: 'A. Popular Chowks & Interchanges' },
+      { id: 'road', label: 'B. Main Roads, Highways & Markets' },
+      { id: 'colony', label: 'C. Colonies, Townships & Mohallas' },
+      { id: 'campus', label: 'D. Hospitals, Colleges & Universities' },
+      { id: 'nearby', label: 'E. Nearby Surrounding Towns & Villages' },
+    ];
+    const q = searchQuery.trim().toLowerCase();
+    const tokens = q ? q.split(/\s+/).filter(Boolean) : [];
+    const searching = tokens.length > 0;
+    const targetCities =
+      searching || cityTab === 'all'
+        ? orderedCities
+        : orderedCities.filter((c) => c.id === cityTab);
+
+    return targetCities
+      .map((cityMeta) => {
+        const cityItems = catalog.filter((item) => {
+          if (item.cityId !== cityMeta.id) return false;
+          if (!searching && item.isDistant) return false;
+          if (searching && !tokens.every((t) => item.searchHay.includes(t))) return false;
+          if (categoryFilter !== 'all' && item.category !== categoryFilter) return false;
+          return true;
+        });
+        const subGroups = subOrder
+          .map((sg) => ({
+            ...sg,
+            items: cityItems.filter((item) => item.category === sg.id),
+          }))
+          .filter((sg) => sg.items.length > 0);
+        return {
+          ...cityMeta,
+          totalCount: cityItems.length,
+          subGroups,
+        };
+      })
+      .filter((sec) => sec.totalCount > 0);
+  }, [catalog, cityTab, categoryFilter, searchQuery]);
+
   const handleCardClick = (place) => {
     const activeSide = mode === 'customer' ? targetSide : 'rider';
     onSelectPlace?.(place, activeSide);
@@ -238,7 +289,39 @@ export function PlacesDirectory({
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 no-print">
+          <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100 border border-slate-200">
+            <button
+              type="button"
+              onClick={() => setViewMode('cards')}
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold inline-flex items-center gap-1 transition-all ${
+                viewMode === 'cards'
+                  ? 'bg-emerald-600 text-white shadow-xs'
+                  : 'text-slate-600 hover:bg-white'
+              }`}
+            >
+              <LayoutGrid className="w-3 h-3" />
+              Color Grid
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setViewMode('written');
+                if (cityTab === 'mansehra' && !searchQuery.trim()) {
+                  setCityTab('all');
+                }
+              }}
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold inline-flex items-center gap-1 transition-all ${
+                viewMode === 'written'
+                  ? 'bg-slate-900 text-white shadow-xs'
+                  : 'text-slate-600 hover:bg-white'
+              }`}
+            >
+              <FileText className="w-3 h-3" />
+              Written List
+            </button>
+          </div>
+
           {mode === 'customer' && (
             <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100 border border-slate-200">
               <span className="text-[10px] font-bold text-slate-500 px-1.5 hidden sm:inline">Tap sets:</span>
@@ -393,7 +476,8 @@ export function PlacesDirectory({
           </div>
 
           {/* Colorful Small Rectangle Cards Grid */}
-          {filteredPlaces.length === 0 ? (
+          {viewMode === 'cards' && (
+          filteredPlaces.length === 0 ? (
             <div className="p-6 rounded-2xl bg-slate-50 border border-dashed border-slate-200 text-center space-y-2">
               <div className="text-xs font-bold text-slate-600">
                 No matching place found for "{searchQuery}".
@@ -483,6 +567,85 @@ export function PlacesDirectory({
                   </button>
                 );
               })}
+            </div>
+          )
+          )}
+
+          {viewMode === 'written' && (
+            <div className="rounded-2xl border-2 border-slate-200 bg-white overflow-hidden shadow-xs print:border-none print:shadow-none">
+              {/* Official SafarGo Header Banner */}
+              <div className="px-4 py-3.5 bg-gradient-to-r from-emerald-950 via-emerald-900 to-slate-900 text-white flex flex-wrap items-center justify-between gap-3">
+                <BrandLogo dark={true} size="sm" subtitle="Official City-Wise & Sub-City Service Directory" />
+                <div className="flex items-center gap-2">
+                  <span className="px-2.5 py-1 rounded-full bg-white/10 border border-white/20 text-[10px] font-extrabold tracking-wide">
+                    Mansehra First • Abbottabad • Haripur • ISB Airport
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    className="no-print px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[11px] font-extrabold inline-flex items-center gap-1.5 shadow-xs cursor-pointer"
+                  >
+                    <Printer className="w-3.5 h-3.5" />
+                    Print Written List
+                  </button>
+                </div>
+              </div>
+
+              {/* Structured City -> Sub-City Written List */}
+              <div className="p-4 space-y-5 max-h-[32rem] overflow-y-auto print:max-h-none">
+                {writtenCitySections.length === 0 ? (
+                  <div className="py-6 text-center text-xs font-bold text-slate-500">
+                    No matching places in written directory for "{searchQuery}".
+                  </div>
+                ) : (
+                  writtenCitySections.map((section) => (
+                    <div key={section.id} className="space-y-3 border border-slate-200 rounded-2xl overflow-hidden">
+                      <div className={`px-4 py-2.5 border-b flex flex-wrap items-center justify-between gap-2 ${section.tone}`}>
+                        <h4 className="text-xs sm:text-sm font-extrabold">{section.title}</h4>
+                        <span className="px-2 py-0.5 rounded-full bg-white/80 border border-slate-200 text-[10px] font-extrabold mono-num">
+                          {section.totalCount} Places · {section.badge}
+                        </span>
+                      </div>
+
+                      <div className="p-3.5 grid grid-cols-1 md:grid-cols-2 gap-3 bg-white">
+                        {section.subGroups.map((sg) => {
+                          const meta = CATEGORY_META[sg.id] || CATEGORY_META.nearby;
+                          return (
+                            <div key={sg.id} className="rounded-xl border border-slate-200/80 bg-slate-50/50 p-3 space-y-2">
+                              <div className="flex items-center justify-between border-b border-slate-200/80 pb-1.5">
+                                <span className="font-extrabold text-[11px] text-slate-900 flex items-center gap-1.5">
+                                  <span className={`w-2 h-2 rounded-full ${meta.accentBar}`} />
+                                  {sg.label}
+                                </span>
+                                <span className="text-[10px] font-bold text-slate-500 mono-num">{sg.items.length}</span>
+                              </div>
+                              <ol className="space-y-1">
+                                {sg.items.map((place, idx) => (
+                                  <li key={place.id || place.name}>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleCardClick(place)}
+                                      className="w-full text-left px-2 py-1 rounded-lg hover:bg-emerald-50 hover:text-[#008741] transition flex items-baseline justify-between gap-2 text-[11px] cursor-pointer"
+                                    >
+                                      <span className="font-bold text-slate-800">
+                                        <span className="text-slate-400 mono-num mr-1.5">{idx + 1}.</span>
+                                        {place.shortName}
+                                      </span>
+                                      <span className="text-[10px] text-slate-500 shrink-0">
+                                        {cleanDisplayTitle(place.area_tag || '')}
+                                      </span>
+                                    </button>
+                                  </li>
+                                ))}
+                              </ol>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
             </div>
           )}
         </>
