@@ -491,7 +491,29 @@ export function CustomerApp({ onOpenDownloads }) {
     ['pending', 'assigned', 'arrived', 'in_progress'].includes(b.status)
   );
   const completedRides = bookings.filter((b) => b.status === 'completed');
+  const unratedCompletedRide = completedRides.find((b) => b.customer_rating == null) || null;
   const cancelledRides = bookings.filter((b) => b.status === 'cancelled');
+
+  const QUICK_FEEDBACK_TAGS = [
+    'Polite & Safe',
+    'On Time',
+    'Fair Fare',
+    'Clean Vehicle',
+    'Fast Delivery',
+    'Needs Improvement',
+  ];
+
+  const toggleQuickFeedbackTag = (tag) => {
+    setRatingFeedback((prev) => {
+      const parts = (prev || '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const exists = parts.includes(tag);
+      const next = exists ? parts.filter((p) => p !== tag) : [...parts, tag];
+      return next.join(', ').slice(0, 240);
+    });
+  };
 
   const shownRides =
     rideFilter === 'active'
@@ -671,6 +693,89 @@ export function CustomerApp({ onOpenDownloads }) {
             <span>{errMsg}</span>
             <button onClick={() => setErrMsg('')} className="underline ml-2">Dismiss</button>
           </div>
+        )}
+
+        {tab === 'book' && unratedCompletedRide && (
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              try {
+                await apiRequest(`/api/bookings/${unratedCompletedRide.id}/rate`, {
+                  method: 'POST',
+                  body: { rating: ratingStars, feedback: ratingFeedback || null },
+                });
+                setRatingFeedback('');
+                setStatusMsg(`Thank you! Rated ${unratedCompletedRide.booking_code} (${ratingStars}★).`);
+                await loadBookings();
+              } catch (err) {
+                setErrMsg(err.message);
+              }
+            }}
+            className="p-4 rounded-2xl bg-gradient-to-br from-teal-50 via-emerald-50 to-white border-2 border-emerald-300 space-y-2.5 text-xs shadow-sm"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="font-extrabold text-sm text-emerald-950">
+                  Rate Your Completed Ride ({unratedCompletedRide.booking_code})
+                </div>
+                <div className="text-[11px] text-slate-600">
+                  {unratedCompletedRide.pickup_zone} &rarr; {unratedCompletedRide.drop_zone}
+                  {unratedCompletedRide.rider?.full_name ? ` · Captain: ${unratedCompletedRide.rider.full_name}` : ''}
+                </div>
+              </div>
+              <div className="flex gap-1">
+                {[1, 2, 3, 4, 5].map((n) => (
+                  <button
+                    key={n}
+                    type="button"
+                    onClick={() => setRatingStars(n)}
+                    className={`px-2.5 py-1 rounded-lg font-extrabold ${
+                      ratingStars >= n
+                        ? 'bg-amber-500 text-white shadow-sm'
+                        : 'bg-white border border-slate-200 text-slate-600'
+                    }`}
+                  >
+                    {n}★
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {QUICK_FEEDBACK_TAGS.map((tag) => {
+                const picked = (ratingFeedback || '').includes(tag);
+                return (
+                  <button
+                    key={tag}
+                    type="button"
+                    onClick={() => toggleQuickFeedbackTag(tag)}
+                    className={`px-2.5 py-1 rounded-full font-bold text-[11px] border transition ${
+                      picked
+                        ? 'bg-[#009E4D] text-white border-[#009E4D]'
+                        : 'bg-white text-slate-700 border-slate-200 hover:border-emerald-300'
+                    }`}
+                  >
+                    {picked ? `✓ ${tag}` : `+ ${tag}`}
+                  </button>
+                );
+              })}
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <input
+                type="text"
+                maxLength={250}
+                placeholder="Short feedback (e.g. Safe drive, reached on time)"
+                value={ratingFeedback}
+                onChange={(e) => setRatingFeedback(e.target.value)}
+                className="flex-1 min-w-[200px] px-3 py-2 rounded-xl border border-slate-200 bg-white"
+              />
+              <button
+                type="submit"
+                className="px-4 py-2 rounded-xl bg-[#009E4D] hover:bg-[#008741] text-white font-extrabold"
+              >
+                Submit Feedback
+              </button>
+            </div>
+          </form>
         )}
 
         {/* TAB 1: BOOK RIDE / PARCEL / ERRAND */}
@@ -1359,9 +1464,10 @@ export function CustomerApp({ onOpenDownloads }) {
                         </button>
                       )}
                       {b.customer_rating && (
-                        <span className="inline-flex items-center gap-1 text-amber-600 font-bold">
-                          <Star className="w-3.5 h-3.5 fill-amber-500" />
+                        <span className="inline-flex items-center gap-1 text-amber-700 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-lg font-bold">
+                          <Star className="w-3.5 h-3.5 fill-amber-500 text-amber-500" />
                           {b.customer_rating}/5
+                          {b.customer_feedback ? ` · “${b.customer_feedback}”` : ''}
                         </span>
                       )}
                       <button
@@ -1436,8 +1542,28 @@ export function CustomerApp({ onOpenDownloads }) {
                           </button>
                         ))}
                       </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {QUICK_FEEDBACK_TAGS.map((tag) => {
+                          const picked = (ratingFeedback || '').includes(tag);
+                          return (
+                            <button
+                              key={tag}
+                              type="button"
+                              onClick={() => toggleQuickFeedbackTag(tag)}
+                              className={`px-2.5 py-1 rounded-full font-bold text-[11px] border transition ${
+                                picked
+                                  ? 'bg-[#009E4D] text-white border-[#009E4D]'
+                                  : 'bg-white text-slate-700 border-slate-200 hover:border-teal-300'
+                              }`}
+                            >
+                              {picked ? `✓ ${tag}` : `+ ${tag}`}
+                            </button>
+                          );
+                        })}
+                      </div>
                       <input
                         type="text"
+                        maxLength={250}
                         placeholder="Short feedback (optional)"
                         value={ratingFeedback}
                         onChange={(e) => setRatingFeedback(e.target.value)}

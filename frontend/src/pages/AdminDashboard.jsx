@@ -29,6 +29,7 @@ import {
 import { apiRequest } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { BrandLogo } from '../components/BrandLogo';
+import { CustomerHistoryBadge } from '../components/CustomerHistoryBadge';
 import { EmergencySosModal } from '../components/EmergencySosModal';
 import { InteractiveRoutePicker } from '../components/InteractiveRoutePicker';
 import { SafarGoMap } from '../components/SafarGoMap';
@@ -956,9 +957,9 @@ export function AdminDashboard({ onOpenDownloads }) {
                   subtext={`${kpis.today_completed_rides} completed of ${kpis.today_total_rides} today`}
                 />
                 <StatCard
-                  label="Today's Owner Profit"
+                  label="Today's Owner Net P&L"
                   value={`Rs. ${kpis.today_admin_profit}`}
-                  subtext={`All-time Net Profit: Rs. ${kpis.all_time_net_profit}`}
+                  subtext={`Comm: Rs. ${kpis.today_admin_commission ?? 0} · App Fees: Rs. ${kpis.today_topup_fees ?? 0} · Exp: -Rs. ${kpis.today_expenses ?? 0} | All-Time Net: Rs. ${kpis.all_time_net_profit}`}
                   accent="green"
                 />
                 <StatCard
@@ -1042,9 +1043,15 @@ export function AdminDashboard({ onOpenDownloads }) {
                               {b.distance_km} km
                             </span>
                           </td>
-                          <td className="p-3.5">
+                          <td className="p-3.5 space-y-1">
                             <div className="font-semibold text-slate-900">{b.pickup_zone} → {b.drop_zone}</div>
                             <div className="text-[11px] text-slate-500">{b.customer?.full_name} ({b.customer?.phone})</div>
+                            <CustomerHistoryBadge
+                              history={b.customer_history}
+                              rating={b.customer_rating}
+                              feedback={b.customer_feedback}
+                              compact
+                            />
                           </td>
                           <td className="p-3.5">
                             {b.rider ? (
@@ -1289,9 +1296,14 @@ export function AdminDashboard({ onOpenDownloads }) {
                           <div className="mono-num font-bold">{b.booking_code}</div>
                           <StatusBadge value={b.service_type} />
                         </td>
-                        <td className="p-3.5">
+                        <td className="p-3.5 space-y-1">
                           <div className="font-bold">{b.customer?.full_name}</div>
                           <div className="mono-num text-slate-500">{b.customer?.phone}</div>
+                          <CustomerHistoryBadge
+                            history={b.customer_history}
+                            rating={b.customer_rating}
+                            feedback={b.customer_feedback}
+                          />
                         </td>
                         <td className="p-3.5">
                           <div><strong>{b.pickup_zone}</strong> ({b.pickup_address})</div>

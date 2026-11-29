@@ -13,12 +13,14 @@ import {
   Power,
   ShieldCheck,
   Siren,
+  Star,
   User,
   Wallet,
 } from 'lucide-react';
 import { apiRequest } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { CaptainPhotoUploads } from '../components/CaptainPhotoUploads';
+import { CustomerHistoryBadge } from '../components/CustomerHistoryBadge';
 import { EmergencySosModal } from '../components/EmergencySosModal';
 import { ReferralCard } from '../components/ReferralCard';
 import { SafarGoMap } from '../components/SafarGoMap';
@@ -785,6 +787,15 @@ export function RiderApp({ onOpenDownloads }) {
         </div>
       </div>
 
+      {job.customer && (
+        <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200/80 space-y-1.5">
+          <div className="text-[11px] font-bold text-slate-800">
+            Customer: <span className="text-slate-950">{job.customer.full_name}</span>
+          </div>
+          <CustomerHistoryBadge history={job.customer_history} />
+        </div>
+      )}
+
       <div className="p-3 rounded-xl bg-slate-50/80 border border-slate-200/70 space-y-1.5 mono-num">
         <div className="grid grid-cols-3 gap-2">
           <div>
@@ -1056,6 +1067,11 @@ export function RiderApp({ onOpenDownloads }) {
                   Pickup: {liveRideAlert.pickup_address} · Customer Offer: <strong>Rs. {liveRideAlert.final_fare}</strong>
                   {liveRideAlert.captain_eta_min ? ` (~${liveRideAlert.captain_eta_min} min to pickup)` : ''}
                 </div>
+                {liveRideAlert.customer_history && (
+                  <div className="pt-1">
+                    <CustomerHistoryBadge history={liveRideAlert.customer_history} dark compact />
+                  </div>
+                )}
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <button
@@ -1479,35 +1495,38 @@ export function RiderApp({ onOpenDownloads }) {
                   )}
 
                   {job.customer && (
-                    <div className="p-3 rounded-xl bg-slate-50/80 flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <div className="font-bold text-slate-900">Customer: {job.customer.full_name}</div>
-                        <div className="mono-num text-slate-600">{job.customer.phone}</div>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        {job.pickup_lat != null && (
+                    <div className="p-3 rounded-xl bg-slate-50/80 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <div className="font-bold text-slate-900">Customer: {job.customer.full_name}</div>
+                          <div className="mono-num text-slate-600">{job.customer.phone}</div>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          {job.pickup_lat != null && (
+                            <a
+                              href={
+                                job.status === 'assigned'
+                                  ? `https://www.google.com/maps/dir/?api=1&destination=${job.pickup_lat},${job.pickup_lng}&travelmode=driving`
+                                  : `https://www.google.com/maps/dir/?api=1&origin=${job.pickup_lat},${job.pickup_lng}&destination=${job.drop_lat ?? job.pickup_lat},${job.drop_lng ?? job.pickup_lng}&travelmode=driving`
+                              }
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="px-3 py-2 rounded-xl bg-[#009E4D] text-white font-bold inline-flex items-center gap-1"
+                            >
+                              <MapPin className="w-3.5 h-3.5" />
+                              Google Maps ↗
+                            </a>
+                          )}
                           <a
-                            href={
-                              job.status === 'assigned'
-                                ? `https://www.google.com/maps/dir/?api=1&destination=${job.pickup_lat},${job.pickup_lng}&travelmode=driving`
-                                : `https://www.google.com/maps/dir/?api=1&origin=${job.pickup_lat},${job.pickup_lng}&destination=${job.drop_lat ?? job.pickup_lat},${job.drop_lng ?? job.pickup_lng}&travelmode=driving`
-                            }
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="px-3 py-2 rounded-xl bg-[#009E4D] text-white font-bold inline-flex items-center gap-1"
+                            href={`tel:${job.customer.phone}`}
+                            className="px-3 py-2 rounded-xl bg-slate-900 text-white font-bold inline-flex items-center gap-1"
                           >
-                            <MapPin className="w-3.5 h-3.5" />
-                            Google Maps ↗
+                            <Phone className="w-3.5 h-3.5" />
+                            Call
                           </a>
-                        )}
-                        <a
-                          href={`tel:${job.customer.phone}`}
-                          className="px-3 py-2 rounded-xl bg-slate-900 text-white font-bold inline-flex items-center gap-1"
-                        >
-                          <Phone className="w-3.5 h-3.5" />
-                          Call
-                        </a>
+                        </div>
                       </div>
+                      <CustomerHistoryBadge history={job.customer_history} />
                     </div>
                   )}
 
@@ -1635,7 +1654,21 @@ export function RiderApp({ onOpenDownloads }) {
                     </div>
                     <div className="text-slate-700">
                       {(rj.pickup_zone || rj.pickup_address || 'Pickup')} → {(rj.drop_zone || rj.drop_address || 'Dropoff')}
+                      {rj.customer_name && <span className="text-slate-500"> · {rj.customer_name}</span>}
                     </div>
+                    {(rj.customer_rating != null || rj.customer_feedback) && (
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                        {rj.customer_rating != null && (
+                          <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-800 font-extrabold mono-num">
+                            <Star className="w-3 h-3 fill-amber-400 text-amber-500" />
+                            {rj.customer_rating}/5
+                          </span>
+                        )}
+                        {rj.customer_feedback && (
+                          <span className="text-teal-800 font-semibold italic">“{rj.customer_feedback}”</span>
+                        )}
+                      </div>
+                    )}
                     <div className="grid grid-cols-3 gap-2 pt-1 mono-num text-[11px] font-bold">
                       <span className="text-slate-800">Fare: Rs. {rj.final_fare}</span>
                       <span className="text-center text-amber-700">Comm.: -Rs. {rj.commission_amount}</span>

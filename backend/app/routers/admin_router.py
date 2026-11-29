@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, time, timedelta, timezone
 from typing import Optional
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile, status
 from sqlalchemy import func
@@ -24,7 +24,12 @@ from app.models import (
     SystemSetting,
     User,
 )
-from app.routers.bookings_router import booking_query_with_relations, generate_booking_code, serialize_booking
+from app.routers.bookings_router import (
+    booking_query_with_relations,
+    build_customer_history_map,
+    generate_booking_code,
+    serialize_booking,
+)
 from app.routers.sos_router import serialize_sos_alert
 from app.schemas import (
     AdminBookingUpdate,
@@ -83,13 +88,16 @@ def admin_overview(
     current_user: User = Depends(require_roles("admin")),
     db: Session = Depends(get_db),
 ):
-    now = datetime.now(timezone.utc)
-    today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    now_pkt = pkt_now()
+    today_pkt = now_pkt.date()
+    today_start = datetime.combine(today_pkt, time.min, tzinfo=now_pkt.tzinfo).astimezone(timezone.utc)
 
     all_bookings = db.query(Booking).all()
     today_bookings = [b for b in all_bookings if _as_utc(b.created_at) >= today_start]
     completed_all = [b for b in all_bookings if b.status == "completed"]
-    completed_today = [b for b in today_bookings if b.status == "completed"]
+    completed_today = [
+        b for b in completed_all if _as_utc(b.completed_at or b.created_at) >= today_start
+    ]
 
     pending_count = sum(1 for b in all_bookings if b.status == "pending")
     active_count = sum(1 for b in all_bookings if b.status in ("assigned", "arrived", "in_progress"))
@@ -141,6 +149,15 @@ def admin_overview(
     total_gross = round(sum(b.final_fare for b in completed_all), 2)
     today_gross = round(sum(b.final_fare for b in completed_today), 2)
     today_commission = round(sum(b.commission_amount for b in completed_today), 2)
+    today_distance_km = round(sum(float(b.distance_km or 0.0) for b in completed_today), 2)
+    today_expenses = round(
+        db.query(func.coalesce(func.sum(AdminExpense.amount), 0.0))
+        .filter(AdminExpense.expense_date == today_pkt)
+        .scalar()
+        or 0.0,
+        2,
+    )
+    today_net_profit = round(today_commission + today_topups - today_expenses, 2)
     net_profit = round(total_commission + all_time_topups - total_expenses, 2)
 
     recent_rows = (
@@ -151,9 +168,10 @@ def admin_overview(
         .all()
     )
 
+    recent_history_map = build_customer_history_map(db, recent_rows)
     recent_serialized = []
     for b in recent_rows:
-        row = serialize_booking(b)
+        row = serialize_booking(b, customer_history_map=recent_history_map)
         if b.status == "pending" and b.rider_id is None:
             row["nearest_captains"] = find_nearest_captains_for_booking(
                 db,
@@ -184,7 +202,11 @@ def admin_overview(
             "today_total_rides": len(today_bookings),
             "today_completed_rides": len(completed_today),
             "today_gross_fare": today_gross,
-            "today_admin_profit": round(today_commission + today_topups, 2),
+            "today_distance_km": today_distance_km,
+            "today_admin_commission": today_commission,
+            "today_topup_fees": today_topups,
+            "today_expenses": today_expenses,
+            "today_admin_profit": today_net_profit,
             "all_time_completed_rides": len(completed_all),
             "all_time_gross_fare": total_gross,
             "all_time_admin_commission": total_commission,
@@ -229,7 +251,8 @@ def list_all_bookings(
             | (Booking.drop_address.ilike(s))
         )
     rows = q.order_by(Booking.created_at.desc()).limit(200).all()
-    return [serialize_booking(b) for b in rows]
+    history_map = build_customer_history_map(db, rows)
+    return [serialize_booking(b, customer_history_map=history_map) for b in rows]
 
 
 @router.post("/bookings/manual", status_code=status.HTTP_201_CREATED)
@@ -320,8 +343,8 @@ def create_manual_booking(
     )
     db.add(booking)
     db.commit()
-    db.refresh(booking)
-    return serialize_booking(booking)
+    booking = booking_query_with_relations(db).filter(Booking.id == booking.id).first()
+    return serialize_booking(booking, db=db)
 
 
 @router.post("/bookings/{booking_id}/assign")
@@ -353,8 +376,8 @@ def assign_rider_to_booking(
     booking.status = "assigned"
     booking.assigned_at = utcnow()
     db.commit()
-    db.refresh(booking)
-    return serialize_booking(booking)
+    booking = booking_query_with_relations(db).filter(Booking.id == booking.id).first()
+    return serialize_booking(booking, db=db)
 
 
 @router.post("/bookings/{booking_id}/status")
@@ -406,8 +429,8 @@ def admin_update_booking_status(
                 booking.rider_earning = net
         db.commit()
 
-    db.refresh(booking)
-    return serialize_booking(booking)
+    booking = booking_query_with_relations(db).filter(Booking.id == booking.id).first()
+    return serialize_booking(booking, db=db)
 
 
 @router.patch("/bookings/{booking_id}")
@@ -465,8 +488,8 @@ def admin_edit_booking(
     else:
         db.commit()
 
-    db.refresh(booking)
-    return serialize_booking(booking)
+    booking = booking_query_with_relations(db).filter(Booking.id == booking.id).first()
+    return serialize_booking(booking, db=db)
 
 
 @router.post("/bookings/{booking_id}/mark-paid")
@@ -490,8 +513,8 @@ def admin_mark_booking_paid(
         booking.payment_reference = payload.payment_reference
     booking.payment_status = "paid"
     db.commit()
-    db.refresh(booking)
-    return serialize_booking(booking)
+    booking = booking_query_with_relations(db).filter(Booking.id == booking.id).first()
+    return serialize_booking(booking, db=db)
 
 
 @router.delete("/bookings/{booking_id}")

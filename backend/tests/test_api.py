@@ -1349,10 +1349,12 @@ def test_emergency_sos_and_1122_helplines(client):
         "/api/auth/login",
         json={"phone_or_email": "03139620729", "password": "superadmin99"},
     ).json()["access_token"]
-    bike_token = client.post(
+    bike_login = client.post(
         "/api/auth/login",
         json={"phone_or_email": "03112222222", "password": "rider123"},
-    ).json()["access_token"]
+    ).json()
+    bike_id = bike_login["user"]["id"]
+    bike_token = bike_login["access_token"]
     car_token = client.post(
         "/api/auth/login",
         json={"phone_or_email": "03145555555", "password": "rider123"},
@@ -2329,6 +2331,228 @@ def test_two_track_referral_program_and_toggles(client):
     assert client.delete(f"/api/admin/riders/{helper_id}", headers=_auth_header(admin_token)).status_code == 200
     assert client.delete(f"/api/admin/customers/{c2.json()['user']['id']}", headers=_auth_header(admin_token)).status_code == 200
     assert client.delete(f"/api/admin/customers/{c1['user']['id']}", headers=_auth_header(admin_token)).status_code == 200
+
+
+def test_daily_pnl_app_fee_expenses_and_per_rider_km(client):
+    from datetime import datetime, timedelta, timezone
+
+    pkt_today = (datetime.now(timezone.utc) + timedelta(hours=5)).date().isoformat()
+    admin_token = client.post(
+        "/api/auth/login",
+        json={"phone_or_email": "03139620729", "password": "superadmin99"},
+    ).json()["access_token"]
+
+    # Record a dedicated operating expense for today (deducted in Daily P&L & Summary)
+    exp_res = client.post(
+        "/api/finance/expenses",
+        headers=_auth_header(admin_token),
+        json={
+            "title": "Daily Office & Marketing Test Expense",
+            "category": "marketing",
+            "amount": 150.0,
+            "expense_date": pkt_today,
+            "note": "P&L deduction test",
+        },
+    )
+    assert exp_res.status_code == 201, exp_res.text
+    exp_id = exp_res.json()["id"]
+
+    # Also test a standalone future loss day (expenses > income -> negative Net Balance)
+    loss_day = (datetime.now(timezone.utc) + timedelta(hours=5)).date() + timedelta(days=2)
+    loss_res = client.post(
+        "/api/finance/expenses",
+        headers=_auth_header(admin_token),
+        json={
+            "title": "Standby Banner Expense",
+            "category": "marketing",
+            "amount": 320.0,
+            "expense_date": loss_day.isoformat(),
+            "note": "Verify negative net balance on loss day",
+        },
+    )
+    assert loss_res.status_code == 201
+    loss_id = loss_res.json()["id"]
+
+    try:
+        pnl = client.get(
+            f"/api/reports/pnl?start_date={(datetime.now(timezone.utc) + timedelta(hours=5)).date() - timedelta(days=30)}&end_date={loss_day.isoformat()}",
+            headers=_auth_header(admin_token),
+        )
+        assert pnl.status_code == 200, pnl.text
+        data = pnl.json()
+        s = data["summary"]
+
+        # Verify P&L math: Gross Admin Income = Commission + App Fees; Net Balance = Gross Income - Expenses
+        assert s["total_distance_km"] > 0
+        assert s["topup_collected"] >= 100.0
+        assert s["admin_commission_earned"] > 0
+        assert s["gross_admin_income"] == round(s["admin_commission_earned"] + s["topup_collected"], 2)
+        assert s["total_expenses"] >= 470.0
+        assert s["net_balance"] == s["net_business_profit"]
+        assert s["net_balance"] == round(s["gross_admin_income"] - s["total_expenses"], 2)
+
+        # Verify Daily P&L rows include KM, rider amount, commission, app fees, expense deduction, and net balance
+        loss_row = next(d for d in data["daily_trend"] if d["date"] == loss_day.isoformat())
+        assert loss_row["expenses"] == 320.0
+        assert loss_row["net_balance"] == -320.0
+
+        today_row = next(d for d in data["daily_trend"] if d["date"] == pkt_today)
+        assert today_row["app_fee_income"] >= 100.0
+        assert today_row["expenses"] >= 150.0
+        assert today_row["net_balance"] == round(
+            today_row["admin_commission"] + today_row["app_fee_income"] - today_row["expenses"], 2
+        )
+
+        # Verify Per-Rider Individual Breakdown includes KM, rider earning, admin commission & app fee purchased
+        riders = data["rider_performance"]
+        assert len(riders) >= 2
+        active_riders = [r for r in riders if r["trips"] > 0]
+        assert any(r["total_km"] > 0 and r["rider_earning"] > 0 and r["commission"] > 0 for r in active_riders)
+        for r in active_riders:
+            assert r["total_admin_from_rider"] == round(r["commission"] + r["app_fee_paid"], 2)
+            assert round(sum(item["distance_km"] for item in r["rides"]), 2) == r["total_km"]
+            assert round(sum(item["rider_earning"] for item in r["rides"]), 2) == r["rider_earning"]
+            assert round(sum(item["commission_amount"] for item in r["rides"]), 2) == r["commission"]
+            assert len(r["daily_breakdown"]) >= 1
+
+        # Verify CSV exports across all 3 report types
+        csv_daily = client.get("/api/reports/export-csv?report_type=daily", headers=_auth_header(admin_token))
+        assert csv_daily.status_code == 200
+        assert "Net Balance P&L (PKR)" in csv_daily.text and "App Fee Income (PKR)" in csv_daily.text
+
+        csv_riders = client.get("/api/reports/export-csv?report_type=riders", headers=_auth_header(admin_token))
+        assert csv_riders.status_code == 200
+        assert "Total Distance (km)" in csv_riders.text and "App Fee Purchased (PKR)" in csv_riders.text
+    finally:
+        client.delete(f"/api/finance/expenses/{exp_id}", headers=_auth_header(admin_token))
+        client.delete(f"/api/finance/expenses/{loss_id}", headers=_auth_header(admin_token))
+
+
+def test_repeat_customer_history_and_short_feedback(client):
+    admin_token = client.post(
+        "/api/auth/login",
+        json={"phone_or_email": "03139620729", "password": "superadmin99"},
+    ).json()["access_token"]
+    bike_login = client.post(
+        "/api/auth/login",
+        json={"phone_or_email": "03112222222", "password": "rider123"},
+    ).json()
+    bike_id = bike_login["user"]["id"]
+    bike_token = bike_login["access_token"]
+
+    # Fresh customer makes Booking #1 (should NOT show repeat customer yet)
+    rc_reg = client.post(
+        "/api/auth/register",
+        json={
+            "full_name": "Repeat Check Customer",
+            "phone": "03459998877",
+            "password": "pass1234",
+            "role": "customer",
+        },
+    )
+    assert rc_reg.status_code == 201, rc_reg.text
+    cust_id = rc_reg.json()["user"]["id"]
+    cust_token = rc_reg.json()["access_token"]
+
+    b1 = client.post(
+        "/api/bookings",
+        headers=_auth_header(cust_token),
+        json={
+            "service_type": "bike_ride",
+            "pickup_zone": "Mansehra — Punjab Chowk",
+            "pickup_address": "Punjab Chowk Repeat Test 1",
+            "drop_zone": "Mansehra — Pakhwal Chowk",
+            "drop_address": "Pakhwal Chowk Repeat Test 1",
+            "distance_km": 2.4,
+            "payment_method": "cash",
+        },
+    )
+    assert b1.status_code == 201, b1.text
+    b1_data = b1.json()
+    assert b1_data["customer_history"]["is_repeat_customer"] is False
+    assert b1_data["customer_history"]["previous_bookings_count"] == 0
+
+    try:
+        # Ensure rider 03112222222 has paid rides or exempt and accept + complete Booking #1
+        client.patch(
+            f"/api/admin/riders/{bike_id}",
+            headers=_auth_header(admin_token),
+            json={"is_topup_exempt": True, "is_verified": True, "is_online": True},
+        )
+        assert (
+            client.post(f"/api/riders/jobs/{b1_data['id']}/accept", headers=_auth_header(bike_token)).status_code
+            == 200
+        )
+        assert (
+            client.post(
+                f"/api/riders/jobs/{b1_data['id']}/status",
+                headers=_auth_header(bike_token),
+                json={"status": "completed"},
+            ).status_code
+            == 200
+        )
+
+        # Customer gives short rating + quick short feedback
+        rate = client.post(
+            f"/api/bookings/{b1_data['id']}/rate",
+            headers=_auth_header(cust_token),
+            json={"rating": 5, "feedback": "On Time, Polite & Safe"},
+        )
+        assert rate.status_code == 200, rate.text
+        assert rate.json()["customer_rating"] == 5
+        assert rate.json()["customer_feedback"] == "On Time, Polite & Safe"
+
+        # Rider's completed rides ledger also exposes customer rating & short feedback
+        led = client.get("/api/riders/ledger", headers=_auth_header(bike_token)).json()
+        done_item = next(x for x in led["completed_rides"] if x["id"] == b1_data["id"])
+        assert done_item["customer_name"] == "Repeat Check Customer"
+        assert done_item["customer_rating"] == 5
+        assert done_item["customer_feedback"] == "On Time, Polite & Safe"
+
+        # Now same customer creates Booking #2 -> Rider & Admin MUST see complete previous record + rating!
+        b2 = client.post(
+            "/api/bookings",
+            headers=_auth_header(cust_token),
+            json={
+                "service_type": "bike_ride",
+                "pickup_zone": "Mansehra — Punjab Chowk",
+                "pickup_address": "Punjab Chowk Repeat Test 2",
+                "drop_zone": "Mansehra — Shinkiari Road",
+                "drop_address": "Shinkiari Repeat Test 2",
+                "distance_km": 3.5,
+                "payment_method": "cash",
+            },
+        )
+        assert b2.status_code == 201
+        b2_id = b2.json()["id"]
+
+        # 1) Rider Open Market sees Repeat Customer history + short rating + recent_records
+        open_jobs = client.get("/api/riders/available-jobs", headers=_auth_header(bike_token)).json()
+        job2 = next(j for j in open_jobs if j["id"] == b2_id)
+        hist = job2["customer_history"]
+        assert hist["is_repeat_customer"] is True
+        assert hist["previous_bookings_count"] == 1
+        assert hist["completed_count"] == 1
+        assert hist["avg_rating"] == 5.0
+        assert hist["rating_count"] == 1
+        assert hist["latest_feedback"] == "On Time, Polite & Safe"
+        assert hist["recent_records"][0]["booking_code"] == b1_data["booking_code"]
+
+        # 2) Admin Overview & Bookings see Repeat Customer history + short rating + recent_records
+        ov = client.get("/api/admin/overview", headers=_auth_header(admin_token)).json()
+        adm_recent = next(x for x in ov["recent_bookings"] if x["id"] == b2_id)
+        assert adm_recent["customer_history"]["is_repeat_customer"] is True
+        assert adm_recent["customer_history"]["previous_bookings_count"] == 1
+        assert adm_recent["customer_history"]["avg_rating"] == 5.0
+
+        adm_all = client.get("/api/admin/bookings", headers=_auth_header(admin_token)).json()
+        adm_b1 = next(x for x in adm_all if x["id"] == b1_data["id"])
+        assert adm_b1["customer_rating"] == 5
+        assert adm_b1["customer_feedback"] == "On Time, Polite & Safe"
+    finally:
+        client.delete(f"/api/admin/customers/{cust_id}", headers=_auth_header(admin_token))
+
+
 
 
 

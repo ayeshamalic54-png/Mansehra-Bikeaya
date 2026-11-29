@@ -1,3 +1,5 @@
+from collections import defaultdict
+from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import func
 from sqlalchemy.orm import Session, joinedload
@@ -75,7 +77,71 @@ def serialize_offer(o: RideOffer) -> dict:
     }
 
 
-def serialize_booking(b: Booking) -> dict:
+def build_customer_history_map(db: Session, bookings: list[Booking]) -> dict[int, dict]:
+    """Build per-booking previous customer booking records, spend totals, ratings, and short feedback."""
+    customer_ids = list({b.customer_id for b in bookings if b.customer_id})
+    if not customer_ids:
+        return {}
+
+    all_rows = (
+        db.query(Booking)
+        .options(joinedload(Booking.rider))
+        .filter(Booking.customer_id.in_(customer_ids))
+        .order_by(Booking.created_at.desc(), Booking.id.desc())
+        .all()
+    )
+    by_cust: dict[int, list[Booking]] = defaultdict(list)
+    for row in all_rows:
+        by_cust[row.customer_id].append(row)
+
+    out: dict[int, dict] = {}
+    for b in bookings:
+        prior = [x for x in by_cust.get(b.customer_id, []) if x.id != b.id]
+        completed = [x for x in prior if x.status == "completed"]
+        cancelled = [x for x in prior if x.status == "cancelled"]
+        rated = [x for x in prior if x.customer_rating is not None]
+        latest_fb = next(
+            ((x.customer_feedback or "").strip() for x in prior if (x.customer_feedback or "").strip()),
+            None,
+        )
+        out[b.id] = {
+            "is_repeat_customer": len(prior) > 0,
+            "previous_bookings_count": len(prior),
+            "completed_count": len(completed),
+            "cancelled_count": len(cancelled),
+            "total_spent": round(sum(float(x.final_fare or 0.0) for x in completed), 2),
+            "total_km": round(sum(float(x.distance_km or 0.0) for x in completed), 2),
+            "avg_rating": (
+                round(sum(int(x.customer_rating) for x in rated) / len(rated), 1) if rated else None
+            ),
+            "rating_count": len(rated),
+            "latest_feedback": latest_fb,
+            "recent_records": [
+                {
+                    "id": x.id,
+                    "booking_code": x.booking_code,
+                    "status": x.status,
+                    "service_type": x.service_type,
+                    "pickup_zone": x.pickup_zone,
+                    "drop_zone": x.drop_zone,
+                    "distance_km": round(float(x.distance_km or 0.0), 2),
+                    "final_fare": round(float(x.final_fare or 0.0), 2),
+                    "rider_name": x.rider.full_name if x.rider else None,
+                    "customer_rating": x.customer_rating,
+                    "customer_feedback": x.customer_feedback,
+                    "created_at": x.created_at,
+                }
+                for x in prior[:5]
+            ],
+        }
+    return out
+
+
+def serialize_booking(
+    b: Booking,
+    db: Optional[Session] = None,
+    customer_history_map: Optional[dict[int, dict]] = None,
+) -> dict:
     rider_info = None
     if b.rider:
         rp = b.rider.rider_profile
@@ -156,6 +222,11 @@ def serialize_booking(b: Booking) -> dict:
         "arrived_at": b.arrived_at,
         "started_at": b.started_at,
         "completed_at": b.completed_at,
+        "customer_history": (
+            customer_history_map.get(b.id)
+            if customer_history_map is not None
+            else (build_customer_history_map(db, [b]).get(b.id) if db is not None and b.customer_id else None)
+        ),
     }
 
 
@@ -265,7 +336,7 @@ def create_customer_booking(
     db.add(booking)
     db.commit()
     booking = booking_query_with_relations(db).filter(Booking.id == booking.id).first()
-    res = serialize_booking(booking)
+    res = serialize_booking(booking, db=db)
     nearest = find_nearest_captains_for_booking(
         db,
         booking.service_type,
@@ -431,7 +502,12 @@ def get_my_bookings(
     elif current_user.role == "rider":
         q = q.filter(Booking.rider_id == current_user.id)
     rows = q.order_by(Booking.created_at.desc()).limit(100).all()
-    return [serialize_booking(b) for b in rows]
+    history_map = (
+        build_customer_history_map(db, rows)
+        if current_user.role in ("rider", "admin")
+        else None
+    )
+    return [serialize_booking(b, customer_history_map=history_map) for b in rows]
 
 
 @router.post("/bookings/{booking_id}/cancel")

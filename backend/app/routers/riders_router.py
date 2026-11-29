@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 from app.auth import require_roles
 from app.database import get_db
 from app.models import (
@@ -14,7 +14,12 @@ from app.models import (
     User,
 )
 from app.routers.auth_router import serialize_user
-from app.routers.bookings_router import booking_query_with_relations, serialize_booking, serialize_offer
+from app.routers.bookings_router import (
+    booking_query_with_relations,
+    build_customer_history_map,
+    serialize_booking,
+    serialize_offer,
+)
 from app.schemas import (
     BookingStatusUpdate,
     RideOfferCreate,
@@ -203,12 +208,13 @@ def get_available_jobs(
         .order_by(Booking.created_at.desc())
         .all()
     )
+    history_map = build_customer_history_map(db, jobs)
     out = []
     for job in jobs:
         matches = _vehicle_matches_service(rp.vehicle_type, job.service_type)
         if not include_other_vehicles and not matches:
             continue
-        data = serialize_booking(job)
+        data = serialize_booking(job, customer_history_map=history_map)
         data["matches_vehicle"] = matches
 
         p_lat = job.pickup_lat
@@ -403,7 +409,7 @@ def accept_job(
 
     db.commit()
     booking = booking_query_with_relations(db).filter(Booking.id == booking.id).first()
-    return serialize_booking(booking)
+    return serialize_booking(booking, db=db)
 
 
 @router.post("/jobs/{booking_id}/status")
@@ -462,7 +468,7 @@ def update_rider_job_status(
         )
 
     booking = booking_query_with_relations(db).filter(Booking.id == booking.id).first()
-    return serialize_booking(booking)
+    return serialize_booking(booking, db=db)
 
 
 @router.get("/ledger")
@@ -496,6 +502,7 @@ def get_my_rider_ledger(
     )
     completed_rides = (
         db.query(Booking)
+        .options(joinedload(Booking.customer))
         .filter(Booking.rider_id == current_user.id, Booking.status == "completed")
         .order_by(Booking.completed_at.desc(), Booking.id.desc())
         .limit(60)
@@ -570,6 +577,9 @@ def get_my_rider_ledger(
                 "commission_amount": b.commission_amount,
                 "rider_earning": b.rider_earning,
                 "uses_topup_ride": b.id in prepaid_booking_ids,
+                "customer_name": b.customer.full_name if b.customer else None,
+                "customer_rating": b.customer_rating,
+                "customer_feedback": b.customer_feedback,
                 "payment_method": b.payment_method,
                 "payment_collector": b.payment_collector,
                 "payment_status": b.payment_status,
