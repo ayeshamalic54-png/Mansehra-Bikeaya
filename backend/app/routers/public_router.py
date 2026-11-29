@@ -1,9 +1,12 @@
 import os
 import threading
 import time
+import urllib.parse
+from collections import OrderedDict
 from typing import Optional
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query
-from fastapi.responses import RedirectResponse
+from fastapi.responses import RedirectResponse, Response
 from sqlalchemy.orm import Session, defer, joinedload
 from app.database import get_db
 from app.models import AppRelease, MansehraZone, PricingRule, RiderProfile, SystemSetting, User
@@ -15,6 +18,8 @@ router = APIRouter(prefix="/api/public", tags=["Public"])
 _CACHE_LOCK = threading.Lock()
 _BOOTSTRAP_CACHE: dict = {"expires_at": 0.0, "data": None}
 _NEARBY_CACHE: dict = {"expires_at": 0.0, "data": None}
+_TTS_CACHE: OrderedDict[str, bytes] = OrderedDict()
+_TTS_CACHE_MAX = 64
 _BOOTSTRAP_TTL_SEC = 20.0
 _NEARBY_TTL_SEC = 8.0
 
@@ -265,3 +270,78 @@ def direct_platform_download(platform: str, db: Session = Depends(get_db)):
     rel.download_count += 1
     db.commit()
     return RedirectResponse(url=rel.download_url, status_code=302)
+
+
+def _split_tts_chunks(text: str, max_len: int = 180) -> list[str]:
+    """Split text into concise chunks under the TTS query length limit at word/sentence bounds."""
+    cleaned = " ".join((text or "").split()).strip()
+    if not cleaned:
+        return []
+    if len(cleaned) <= max_len:
+        return [cleaned]
+    chunks: list[str] = []
+    cur = ""
+    for word in cleaned.split(" "):
+        if len(word) > max_len:
+            if cur:
+                chunks.append(cur)
+                cur = ""
+            for i in range(0, len(word), max_len):
+                chunks.append(word[i : i + max_len])
+            continue
+        candidate = f"{cur} {word}".strip() if cur else word
+        if len(candidate) <= max_len:
+            cur = candidate
+        else:
+            chunks.append(cur)
+            cur = word
+    if cur:
+        chunks.append(cur)
+    return chunks
+
+
+@router.get("/tts/urdu")
+def synthesize_urdu_tts(text: str = Query(..., min_length=1, max_length=420)):
+    """Stream cached natural Urdu speech MP3 audio with zero VPS disk footprint."""
+    cleaned = " ".join(text.split()).strip()
+    if not cleaned:
+        raise HTTPException(status_code=422, detail="Text must not be empty")
+
+    with _CACHE_LOCK:
+        cached = _TTS_CACHE.get(cleaned)
+        if cached is not None:
+            _TTS_CACHE.move_to_end(cleaned)
+            return Response(
+                content=cached,
+                media_type="audio/mpeg",
+                headers={"Cache-Control": "public, max-age=3600"},
+            )
+
+    audio_parts: list[bytes] = []
+    for chunk in _split_tts_chunks(cleaned, max_len=180):
+        encoded = urllib.parse.quote(chunk)
+        tts_url = f"https://translate.google.com/translate_tts?ie=UTF-8&tl=ur&client=tw-ob&q={encoded}"
+        try:
+            resp = httpx.get(
+                tts_url,
+                headers={"User-Agent": "Mozilla/5.0"},
+                timeout=6.0,
+            )
+        except Exception as exc:
+            raise HTTPException(status_code=503, detail=f"Urdu TTS unavailable: {exc}") from exc
+        if resp.status_code != 200 or not resp.content:
+            raise HTTPException(status_code=503, detail="Urdu TTS provider unavailable")
+        audio_parts.append(resp.content)
+
+    audio_bytes = b"".join(audio_parts)
+    with _CACHE_LOCK:
+        _TTS_CACHE[cleaned] = audio_bytes
+        _TTS_CACHE.move_to_end(cleaned)
+        while len(_TTS_CACHE) > _TTS_CACHE_MAX:
+            _TTS_CACHE.popitem(last=False)
+
+    return Response(
+        content=audio_bytes,
+        media_type="audio/mpeg",
+        headers={"Cache-Control": "public, max-age=3600"},
+    )

@@ -1033,10 +1033,16 @@ export function RiderApp({ onOpenDownloads }) {
                 if (nextVoice) {
                   playRideAlertChime('closest');
                   speakRideVoiceAlert(
-                    'SafarGo Captain loud voice alerts active hain! Nayi ride aate hi aunchi awaz mein bataya jayega!',
-                    { role: 'rider', delayMs: 500, force: true }
+                    'السلام علیکم سفر گو کیپٹن! آپ کی اردو آواز آن ہو چکی ہے، نئی رائیڈ پر کسٹمر کا نام اور کرایہ بتایا جائے گا۔',
+                    {
+                      role: 'rider',
+                      delayMs: 500,
+                      force: true,
+                      fallbackText:
+                        'Assalam o Alaikum SafarGo Captain! Urdu voice alerts ON hain, nayi ride par customer ka naam aur kiraya bataya jayega.',
+                    }
                   );
-                  setMsg('Loud voice & ride chime alerts activated!');
+                  setMsg('Urdu voice & ride chime alerts activated!');
                 } else {
                   setMsg('Captain voice alerts muted.');
                 }

@@ -208,8 +208,12 @@ export function AdminDashboard({ onOpenDownloads }) {
         const topSos = freshSos[0];
         playRideAlertChime('sos');
         speakRideVoiceAlert(
-          `Emergency SOS Alert! ${topSos.user_name} from ${topSos.zone_name || 'Mansehra'}! Check Police 15 or Rescue 1122 immediately!`,
-          { role: 'admin', delayMs: 600 }
+          `ایمرجنسی الرٹ! ${topSos.user_name} کی جانب سے ${topSos.zone_name || 'مانسہرہ'} سے مدد کی کال آئی ہے، فوری چیک کریں!`,
+          {
+            role: 'admin',
+            delayMs: 600,
+            fallbackText: `Emergency SOS Alert! ${topSos.user_name} from ${topSos.zone_name || 'Mansehra'}! Check immediately!`,
+          }
         );
         showBrowserRideNotification(
           `EMERGENCY SOS: ${topSos.user_name}`,
@@ -646,12 +650,13 @@ export function AdminDashboard({ onOpenDownloads }) {
                 setAlertsEnabled(perm === 'granted');
                 if (nextVoice) {
                   playRideAlertChime('admin');
-                  speakRideVoiceAlert('SafarGo Admin loud voice alerts active hain!', {
+                  speakRideVoiceAlert('السلام علیکم! سفر گو ایڈمن کی خوبصورت اردو آواز اور الرٹس آن ہو چکی ہیں۔', {
                     role: 'admin',
                     delayMs: 450,
                     force: true,
+                    fallbackText: 'Assalam o Alaikum! SafarGo Admin Urdu voice alerts active hain.',
                   });
-                  notify('Admin loud voice & sound alerts ON!');
+                  notify('Admin Urdu voice & sound alerts ON!');
                 } else {
                   notify('Admin voice alerts muted (banner & Discord still active).');
                 }
@@ -671,11 +676,16 @@ export function AdminDashboard({ onOpenDownloads }) {
               onClick={() => {
                 unlockRideAlertAudio();
                 playRideAlertChime('admin');
-                speakRideVoiceAlert('Test Admin alert! Nayi SafarGo booking aa gayi hai!', {
-                  role: 'admin',
-                  delayMs: 500,
-                  force: true,
-                });
+                speakRideVoiceAlert(
+                  'السلام علیکم! کسٹمر علی خان کی نئی بائیک رائیڈ بک ہو گئی ہے، کرایہ 200 روپے، پنجاب چوک سے پکھوال چوک۔ برائے مہربانی رائیڈر بکنگ کنفرم کریں!',
+                  {
+                    role: 'admin',
+                    delayMs: 500,
+                    force: true,
+                    fallbackText:
+                      'Assalam o Alaikum! Customer Ali Khan ki nayi Bike Ride book ho gayi hai, kiraya 200 rupay. Baraye mehrbani rider booking confirm karein!',
+                  }
+                );
               }}
               className="hidden md:inline-flex px-2.5 py-2 rounded-xl text-xs font-bold border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-900"
               title="Test Loud Voice Alert"

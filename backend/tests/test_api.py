@@ -2710,6 +2710,50 @@ def test_admin_lightweight_riders_docs_and_gzip(client):
             assert bk["rider"]["vehicle_photo"] is None
 
 
+def test_urdu_tts_endpoint_caching_and_fallback(client, monkeypatch):
+    from app.routers import public_router
+
+    public_router._TTS_CACHE.clear()
+    calls = []
+
+    class FakeAudioResp:
+        status_code = 200
+        content = b"ID3FAKE_URDU_MP3"
+
+    def fake_get(url, headers=None, timeout=6.0):
+        calls.append(url)
+        return FakeAudioResp()
+
+    monkeypatch.setattr(public_router.httpx, "get", fake_get)
+
+    urdu_msg = "السلام علیکم! کسٹمر علی خان، کرایہ 250 روپے۔ برائے مہربانی رائیڈر بکنگ کنفرم کریں!"
+    r1 = client.get("/api/public/tts/urdu", params={"text": urdu_msg})
+    assert r1.status_code == 200
+    assert r1.headers["content-type"].startswith("audio/mpeg")
+    assert r1.content == b"ID3FAKE_URDU_MP3"
+    assert len(calls) == 1
+    assert "tl=ur" in calls[0]
+
+    # Second call serves directly from in-memory LRU cache without hitting upstream again
+    r2 = client.get("/api/public/tts/urdu", params={"text": urdu_msg})
+    assert r2.status_code == 200
+    assert r2.content == b"ID3FAKE_URDU_MP3"
+    assert len(calls) == 1
+
+    # Blank text fails validation cleanly
+    assert client.get("/api/public/tts/urdu", params={"text": "   "}).status_code == 422
+
+    # Upstream outage returns HTTP 503 so frontend cleanly falls back to Web Speech API
+    class DownResp:
+        status_code = 502
+        content = b""
+
+    monkeypatch.setattr(public_router.httpx, "get", lambda *a, **k: DownResp())
+    r_down = client.get("/api/public/tts/urdu", params={"text": "مختلف ٹیکسٹ"})
+    assert r_down.status_code == 503
+
+
+
 
 
 

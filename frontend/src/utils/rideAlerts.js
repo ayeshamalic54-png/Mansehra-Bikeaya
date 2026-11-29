@@ -1,4 +1,31 @@
 let audioCtx = null;
+let activeAlertAudio = null;
+let activeAudioSource = null;
+
+function getApiBaseUrl() {
+  return (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
+}
+
+function stopActiveAlertAudio() {
+  try {
+    if (activeAudioSource) {
+      activeAudioSource.stop();
+      activeAudioSource.disconnect();
+      activeAudioSource = null;
+    }
+  } catch {
+    activeAudioSource = null;
+  }
+  try {
+    if (activeAlertAudio) {
+      activeAlertAudio.pause();
+      activeAlertAudio.src = '';
+      activeAlertAudio = null;
+    }
+  } catch {
+    activeAlertAudio = null;
+  }
+}
 
 function getAudioContext() {
   if (typeof window === 'undefined') return null;
@@ -122,26 +149,151 @@ export function playRideAlertChime(variant = 'captain') {
   }
 }
 
-export function speakRideVoiceAlert(message, { interrupt = true, delayMs = 650, role = 'admin', force = false } = {}) {
+function pickBestUrduVoice(voices = []) {
+  if (!Array.isArray(voices) || voices.length === 0) return null;
+  return (
+    voices.find((v) => /^ur[-_]?pk/i.test(v.lang)) ||
+    voices.find((v) => /^ur\b/i.test(v.lang)) ||
+    voices.find((v) => /^hi\b/i.test(v.lang)) ||
+    null
+  );
+}
+
+function speakWithWebSpeech(message, fallbackText = '', { interrupt = true } = {}) {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window) || !message) return false;
+  try {
+    const synth = window.speechSynthesis;
+    if (interrupt) synth.cancel();
+    const voices = synth.getVoices ? synth.getVoices() : [];
+    const urduVoice = pickBestUrduVoice(voices);
+    const hasUrduVoice = Boolean(urduVoice && /^ur\b/i.test(urduVoice.lang));
+    const spokenText = hasUrduVoice || voices.length === 0 ? message : fallbackText || message;
+
+    const utter = new SpeechSynthesisUtterance(spokenText);
+    utter.lang = urduVoice?.lang || 'ur-PK';
+    utter.volume = 1.0;
+    utter.rate = 0.94;
+    utter.pitch = 1.06;
+    if (urduVoice) {
+      utter.voice = urduVoice;
+    }
+    synth.speak(utter);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function fetchUrduTtsArrayBuffer(ttsUrl) {
+  if (typeof fetch !== 'function') return null;
+  const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), 6500) : null;
+  try {
+    const resp = await fetch(ttsUrl, ctrl ? { signal: ctrl.signal } : undefined);
+    if (!resp.ok) return null;
+    return await resp.arrayBuffer();
+  } catch {
+    return null;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+function playDecodedAudioBuffer(ctx, audioBuffer, playbackRate = 1.03) {
+  const source = ctx.createBufferSource();
+  source.buffer = audioBuffer;
+  source.playbackRate.value = playbackRate;
+  const gain = ctx.createGain();
+  gain.gain.value = 1.25;
+  const compressor = ctx.createDynamicsCompressor ? ctx.createDynamicsCompressor() : null;
+  source.connect(gain);
+  if (compressor) {
+    gain.connect(compressor);
+    compressor.connect(ctx.destination);
+  } else {
+    gain.connect(ctx.destination);
+  }
+  activeAudioSource = source;
+  source.onended = () => {
+    if (activeAudioSource === source) activeAudioSource = null;
+  };
+  source.start(0);
+}
+
+export function speakRideVoiceAlert(
+  message,
+  { interrupt = true, delayMs = 650, role = 'admin', force = false, fallbackText = '' } = {}
+) {
   try {
     if (!force && !isVoiceAlertsEnabled(role)) return false;
-    if (typeof window === 'undefined' || !('speechSynthesis' in window) || !message) return false;
+    if (typeof window === 'undefined' || !message) return false;
 
-    const runSpeak = () => {
+    const trimmed = String(message).trim().slice(0, 410);
+    const ttsUrl = `${getApiBaseUrl()}/api/public/tts/urdu?text=${encodeURIComponent(trimmed)}`;
+    // Pre-fetch MP3 immediately so audio starts right after the musical chime ends
+    const audioDataPromise = fetchUrduTtsArrayBuffer(ttsUrl);
+
+    const runSpeak = async () => {
       try {
-        const synth = window.speechSynthesis;
-        if (interrupt) synth.cancel();
-        const utter = new SpeechSynthesisUtterance(message);
-        utter.volume = 1.0; // Maximum clear speech loudness
-        utter.rate = 0.96;
-        utter.pitch = 1.05;
-        const voices = synth.getVoices ? synth.getVoices() : [];
-        const preferred =
-          voices.find((v) => /ur|hi|en-in|en-gb|en-us/i.test(v.lang)) || voices[0] || null;
-        if (preferred) utter.voice = preferred;
-        synth.speak(utter);
+        if (interrupt) {
+          stopActiveAlertAudio();
+          if ('speechSynthesis' in window) {
+            window.speechSynthesis.cancel();
+          }
+        }
+        const rawBuf = await audioDataPromise;
+        if (rawBuf && rawBuf.byteLength > 0) {
+          const ctx = getAudioContext();
+          if (ctx && typeof ctx.decodeAudioData === 'function') {
+            try {
+              if (ctx.state === 'suspended') {
+                await ctx.resume().catch(() => {});
+              }
+              const decoded = await ctx.decodeAudioData(rawBuf.slice(0));
+              if (ctx.state === 'running') {
+                playDecodedAudioBuffer(ctx, decoded, 1.03);
+                return;
+              }
+            } catch {
+              // fallback to HTMLAudioElement below
+            }
+          }
+          if (typeof Audio !== 'undefined' && typeof URL !== 'undefined' && typeof Blob !== 'undefined') {
+            const blobUrl = URL.createObjectURL(new Blob([rawBuf], { type: 'audio/mpeg' }));
+            const audio = new Audio(blobUrl);
+            audio.volume = 1.0;
+            audio.playbackRate = 1.03;
+            activeAlertAudio = audio;
+            let fellBack = false;
+            const cleanup = () => {
+              try {
+                URL.revokeObjectURL(blobUrl);
+              } catch {
+                // ignore revoke errors
+              }
+            };
+            const triggerFallback = () => {
+              cleanup();
+              if (fellBack) return;
+              fellBack = true;
+              if (activeAlertAudio === audio) activeAlertAudio = null;
+              speakWithWebSpeech(trimmed, fallbackText, { interrupt });
+            };
+            audio.onerror = triggerFallback;
+            audio.onended = () => {
+              cleanup();
+              if (activeAlertAudio === audio) activeAlertAudio = null;
+            };
+            const playPromise = audio.play();
+            if (playPromise && typeof playPromise.catch === 'function') {
+              playPromise.catch(triggerFallback);
+            }
+            return;
+          }
+        }
+        speakWithWebSpeech(trimmed, fallbackText, { interrupt });
       } catch {
-        // ignore speech synthesis restrictions
+        speakWithWebSpeech(message, fallbackText, { interrupt });
       }
     };
 
@@ -156,45 +308,66 @@ export function speakRideVoiceAlert(message, { interrupt = true, delayMs = 650, 
   }
 }
 
-const SERVICE_SPEECH = {
+const SERVICE_SPEECH_URDU = {
+  bike_ride: 'بائیک رائیڈ',
+  car_ride: 'اے سی کار رائیڈ',
+  parcel: 'پارسل ڈیلیوری',
+  errand: 'بازار سامان رائیڈ',
+};
+
+const SERVICE_SPEECH_ROMAN = {
   bike_ride: 'Bike Ride',
   car_ride: 'AC Car Ride',
-  parcel: 'Express Parcel',
+  parcel: 'Parcel Delivery',
   errand: 'Bazaar Errand',
 };
 
+function shortSpokenZone(zoneName, defaultLabel) {
+  const raw = String(zoneName || '').trim();
+  if (!raw) return defaultLabel;
+  return raw.replace(/^[^—]+—\s*/u, '').trim() || raw;
+}
+
 export function announceNewBookingVoice(booking, role = 'admin', opts = {}) {
   if (!booking) return false;
-  const serviceName = SERVICE_SPEECH[booking.service_type] || 'SafarGo Ride';
+  const serviceUrdu = SERVICE_SPEECH_URDU[booking.service_type] || 'سفر گو رائیڈ';
+  const serviceRoman = SERVICE_SPEECH_ROMAN[booking.service_type] || 'SafarGo Ride';
   const fare = Number(booking.final_fare || 0).toFixed(0);
-  const pickup = booking.pickup_zone || 'Pickup';
-  const drop = booking.drop_zone || 'Drop';
+  const pickup = shortSpokenZone(booking.pickup_zone, 'پک اپ');
+  const drop = shortSpokenZone(booking.drop_zone, 'ڈراپ');
+  const custName = (booking.customer?.full_name || 'معزز کسٹمر').trim();
+  const isRepeat = Boolean(booking.customer_history?.is_repeat_customer);
 
   if (role === 'admin') {
-    const cust = booking.customer?.full_name || 'Customer';
-    const isRepeat = booking.customer_history?.is_repeat_customer;
-    const repeatNote = isRepeat
-      ? `Repeat customer, ${booking.customer_history.previous_bookings_count} pichli bookings.`
+    const capName = booking.nearest_captains?.[0]?.full_name || '';
+    const extraUrdu = opts.isWaitingEscalation
+      ? 'کسٹمر انتظار کر رہے ہیں،'
+      : isRepeat
+      ? 'پرانے کسٹمر ہیں،'
+      : capName
+      ? `قریبی رائیڈر ${capName} آن لائن ہے،`
       : '';
-    const capNote =
-      opts.isWaitingEscalation
-        ? 'Customer abhi tak rider ka intezar kar raha hai, please captain assign karein!'
-        : booking.nearest_captains?.length > 0
-        ? `Qareebi captain ${booking.nearest_captains[0].full_name} online hai.`
-        : 'Koi online captain qareeb nahi, rider check karein.';
-    const text = `Attention Admin! Nayi SafarGo booking ${booking.booking_code} aa gayi hai! ${serviceName}. ${cust}, ${pickup} se ${drop}, kiraya ${fare} rupay. ${repeatNote} ${capNote}`;
-    return speakRideVoiceAlert(text, { role: 'admin', delayMs: 700, force: Boolean(opts.force) });
+    const urduText = `ایڈمن توجہ فرمائیں! کسٹمر ${custName} کی نئی ${serviceUrdu} بک ہو گئی ہے۔ کرایہ ${fare} روپے، ${pickup} سے ${drop}۔ ${extraUrdu} برائے مہربانی رائیڈر بکنگ کنفرم کریں!`;
+    const fallbackText = `Admin tawajjo farmain! Customer ${custName} ki nayi ${serviceRoman} book ho gayi hai. Kiraya ${fare} rupay, ${pickup} se ${drop}. Baraye mehrbani rider booking confirm karein!`;
+    return speakRideVoiceAlert(urduText, {
+      role: 'admin',
+      delayMs: 700,
+      force: Boolean(opts.force),
+      fallbackText,
+    });
   }
 
   const net = Number(booking.rider_earning ?? booking.final_fare ?? 0).toFixed(0);
-  const closestPart = booking.is_closest_captain
-    ? `Aap sab se qareeb hain, sirf ${booking.captain_distance_km ?? ''} kilometer door.`
-    : '';
-  const repeatPart = booking.customer_history?.is_repeat_customer
-    ? 'Repeat customer order hai.'
-    : '';
-  const text = `Naya SafarGo ride order! ${serviceName}! ${pickup} se ${drop}, kiraya ${fare} rupay, aap ki kamai ${net} rupay! ${closestPart} ${repeatPart}`;
-  return speakRideVoiceAlert(text, { role: 'rider', delayMs: 650, force: Boolean(opts.force) });
+  const netUrdu = net !== fare ? ` آپ کی کمائی ${net} روپے،` : '';
+  const closestUrdu = booking.is_closest_captain ? ' آپ سب سے قریب ہیں۔' : '';
+  const urduText = `السلام علیکم! نئی ${serviceUrdu} آ گئی ہے۔ کسٹمر ${custName}، کرایہ ${fare} روپے،${netUrdu} ${pickup} سے ${drop}۔ برائے مہربانی رائیڈر بکنگ کنفرم کریں!${closestUrdu}`;
+  const fallbackText = `Assalam o Alaikum! Nayi ${serviceRoman} aa gayi hai. Customer ${custName}, kiraya ${fare} rupay, ${pickup} se ${drop}. Baraye mehrbani rider booking confirm karein!`;
+  return speakRideVoiceAlert(urduText, {
+    role: 'rider',
+    delayMs: 650,
+    force: Boolean(opts.force),
+    fallbackText,
+  });
 }
 
 export function showBrowserRideNotification(title, body, tag = 'safargo-alert') {
