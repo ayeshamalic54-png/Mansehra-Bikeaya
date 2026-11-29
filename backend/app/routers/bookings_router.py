@@ -22,6 +22,7 @@ from app.schemas import (
     BookingRatingCreate,
     SupportTicketCreate,
 )
+from app.services.discord_notify import schedule_admin_discord_booking_alerts
 from app.services.finance import (
     can_captain_work,
     compute_commission,
@@ -348,6 +349,12 @@ def create_customer_booking(
     )
     res["nearby_captains_notified"] = len(nearest)
     res["closest_captain_eta_min"] = nearest[0]["eta_min"] if nearest else None
+    schedule_admin_discord_booking_alerts(
+        db=db,
+        booking=booking,
+        nearest_captains=nearest,
+        customer_history=res.get("customer_history"),
+    )
     return res
 
 

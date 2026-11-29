@@ -1302,6 +1302,99 @@ export function AdminOperationsPanel({ subpage, onNotify, onRefreshBootstrap }) 
             </button>
           </div>
         </form>
+
+        {/* Admin-Only Discord Booking Alert Settings */}
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            try {
+              const ops = [
+                apiRequest('/api/admin/settings/admin_discord_enabled', {
+                  method: 'PUT',
+                  body: {
+                    value:
+                      String(sysSettings.admin_discord_enabled ?? 'true').toLowerCase() === 'false'
+                        ? 'false'
+                        : 'true',
+                  },
+                }),
+              ];
+              if (String(sysSettings._discord_webhook_draft || '').trim()) {
+                ops.push(
+                  apiRequest('/api/admin/settings/admin_discord_webhook_url', {
+                    method: 'PUT',
+                    body: { value: String(sysSettings._discord_webhook_draft).trim() },
+                  })
+                );
+              }
+              await Promise.all(ops);
+              setSysSettings((prev) => ({ ...prev, _discord_webhook_draft: '' }));
+              onNotify('Admin Discord notification settings saved!');
+              await loadSubpage();
+            } catch (err) {
+              onNotify(err.message, true);
+            }
+          }}
+          className="pt-4 border-t border-slate-100 space-y-2.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="font-extrabold text-slate-900">
+              Admin Discord Booking Alerts (Private to Admin)
+            </div>
+            <span
+              className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
+                sysSettings.admin_discord_webhook_url_configured === 'true'
+                  ? 'bg-emerald-100 text-[#008741]'
+                  : 'bg-amber-100 text-amber-800'
+              }`}
+            >
+              {sysSettings.admin_discord_webhook_url_configured === 'true' ? 'Webhook Configured ✓' : 'Not Configured'}
+            </span>
+          </div>
+          <p className="text-[11px] text-slate-500">
+            Jub bhi Customer ride book karay aur Captain ka wait kar raha ho, Discord par sirf Admin ko instant notification (plus 60s reminder) milega.
+          </p>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <select
+              value={String(sysSettings.admin_discord_enabled ?? 'true').toLowerCase() === 'false' ? 'false' : 'true'}
+              onChange={(e) => setSysSettings({ ...sysSettings, admin_discord_enabled: e.target.value })}
+              className="px-3 py-2 rounded-xl border border-indigo-200 bg-indigo-50/50 font-bold text-slate-900"
+            >
+              <option value="true">Discord Alerts ON</option>
+              <option value="false">Discord Alerts OFF</option>
+            </select>
+            <input
+              type="password"
+              placeholder={
+                sysSettings.admin_discord_webhook_url_configured === 'true'
+                  ? 'Webhook Saved (leave blank to keep)'
+                  : 'Paste https://discord.com/api/webhooks/...'
+              }
+              value={sysSettings._discord_webhook_draft ?? ''}
+              onChange={(e) => setSysSettings({ ...sysSettings, _discord_webhook_draft: e.target.value })}
+              className="px-3 py-2 rounded-xl border border-slate-200 bg-slate-50/80"
+            />
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button type="submit" className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold">
+              Save Discord Settings
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  const res = await apiRequest('/api/admin/discord-test', { method: 'POST' });
+                  onNotify(res.message || 'Test alert sent to Discord!');
+                } catch (err) {
+                  onNotify(err.message, true);
+                }
+              }}
+              className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold"
+            >
+              Send Test Discord Alert
+            </button>
+          </div>
+        </form>
       </div>
 
       <div className="bg-white border border-slate-200/80 rounded-2xl p-5 space-y-4">

@@ -2553,6 +2553,98 @@ def test_repeat_customer_history_and_short_feedback(client):
         client.delete(f"/api/admin/customers/{cust_id}", headers=_auth_header(admin_token))
 
 
+def test_admin_discord_notifications_and_secret_masking(client, monkeypatch):
+    from app.services import discord_notify
+
+    admin_token = client.post(
+        "/api/auth/login",
+        json={"phone_or_email": "03139620729", "password": "superadmin99"},
+    ).json()["access_token"]
+    cust_reg = client.post(
+        "/api/auth/register",
+        json={
+            "full_name": "Discord Alert Tester",
+            "phone": "03457776655",
+            "password": "custpass99",
+            "role": "customer",
+        },
+    )
+    assert cust_reg.status_code == 201, cust_reg.text
+    cust_id = cust_reg.json()["user"]["id"]
+    cust_token = cust_reg.json()["access_token"]
+
+    fake_hook = "https://discord.com/api/webhooks/123456789/fake_secret_token"
+    try:
+        put_res = client.put(
+            "/api/admin/settings/admin_discord_webhook_url",
+            headers=_auth_header(admin_token),
+            json={"value": fake_hook},
+        )
+        assert put_res.status_code == 200
+        assert put_res.json()["value"] == ""
+
+        # Secret Discord URL must NEVER leak in admin GET settings or public bootstrap
+        adm_settings = client.get("/api/admin/settings", headers=_auth_header(admin_token)).json()
+        assert adm_settings["admin_discord_webhook_url"] == ""
+        assert adm_settings["admin_discord_webhook_url_configured"] == "true"
+
+        boot_settings = client.get("/api/public/bootstrap").json()["settings"]
+        assert not any("discord" in k.lower() or "webhook" in k.lower() for k in boot_settings)
+
+        sent_calls = []
+
+        class FakeResp:
+            status_code = 204
+            text = ""
+
+        def fake_post(url, json=None, timeout=10.0):
+            sent_calls.append({"url": url, "json": json})
+            return FakeResp()
+
+        monkeypatch.setattr(discord_notify.httpx, "post", fake_post)
+
+        # Non-admin cannot trigger Discord test alert
+        assert client.post("/api/admin/discord-test", headers=_auth_header(cust_token)).status_code == 403
+
+        # Admin Discord test delivers formatted embed
+        test_res = client.post("/api/admin/discord-test", headers=_auth_header(admin_token))
+        assert test_res.status_code == 200, test_res.text
+        assert len(sent_calls) == 1
+        assert sent_calls[0]["url"] == fake_hook
+        assert "SafarGo" in sent_calls[0]["json"]["embeds"][0]["title"]
+
+        # Creating a customer booking prepares & verifies Discord notification payload
+        bk = client.post(
+            "/api/bookings",
+            headers=_auth_header(cust_token),
+            json={
+                "service_type": "bike_ride",
+                "pickup_zone": "Mansehra — Punjab Chowk",
+                "pickup_address": "Punjab Chowk Discord Check",
+                "drop_zone": "Mansehra — Pakhwal Chowk",
+                "drop_address": "Pakhwal Discord Check",
+                "distance_km": 2.2,
+                "payment_method": "cash",
+            },
+        )
+        assert bk.status_code == 201
+        bk_data = bk.json()
+        snap = discord_notify.build_discord_booking_payload(
+            {
+                **bk_data,
+                "customer_name": bk_data["customer"]["full_name"],
+                "customer_phone": bk_data["customer"]["phone"],
+                "nearest_captains": [],
+            },
+            event_kind="waiting_for_rider",
+        )
+        assert "Waiting for Rider" in snap["embeds"][0]["title"]
+        assert "@here" in snap["content"]
+    finally:
+        client.delete(f"/api/admin/customers/{cust_id}", headers=_auth_header(admin_token))
+
+
+
 
 
 

@@ -74,6 +74,12 @@ from app.services.backup import (
     retry_send_backup_email,
     serialize_backup_summary,
 )
+from app.services.discord_notify import (
+    build_discord_booking_payload,
+    post_discord_webhook,
+    resolve_discord_config,
+    schedule_admin_discord_booking_alerts,
+)
 from app.services.media import clean_image_data_uri, get_missing_captain_docs, has_complete_captain_docs
 
 router = APIRouter(prefix="/api/admin", tags=["Admin Command Center"])
@@ -344,7 +350,24 @@ def create_manual_booking(
     db.add(booking)
     db.commit()
     booking = booking_query_with_relations(db).filter(Booking.id == booking.id).first()
-    return serialize_booking(booking, db=db)
+    res = serialize_booking(booking, db=db)
+    if initial_status == "pending":
+        nearest = find_nearest_captains_for_booking(
+            db,
+            booking.service_type,
+            booking.pickup_lat,
+            booking.pickup_lng,
+            booking.pickup_zone,
+            limit=3,
+            include_phone=True,
+        )
+        schedule_admin_discord_booking_alerts(
+            db=db,
+            booking=booking,
+            nearest_captains=nearest,
+            customer_history=res.get("customer_history"),
+        )
+    return res
 
 
 @router.post("/bookings/{booking_id}/assign")
@@ -1469,13 +1492,16 @@ def admin_list_settings(
 ):
     rows = {s.key: s.value for s in db.query(SystemSetting).all()}
     smtp_cfg = resolve_backup_email_config(db)
-    for sec_key in ("backup_smtp_pass", "backup_resend_key", "backup_webhook_url"):
+    discord_cfg = resolve_discord_config(db)
+    for sec_key in ("backup_smtp_pass", "backup_resend_key", "backup_webhook_url", "admin_discord_webhook_url"):
         if sec_key in rows:
             rows[sec_key] = ""
     rows["backup_smtp_pass_configured"] = "true" if smtp_cfg["smtp_configured"] else "false"
     rows["backup_webhook_url_configured"] = "true" if bool(smtp_cfg["webhook_url"]) else "false"
     rows["backup_resend_key_configured"] = "true" if bool(smtp_cfg["resend_key"]) else "false"
     rows["backup_https_configured"] = "true" if smtp_cfg["https_relay_configured"] else "false"
+    rows["admin_discord_webhook_url_configured"] = "true" if discord_cfg["configured"] else "false"
+    rows.setdefault("admin_discord_enabled", "true" if discord_cfg["enabled"] or not discord_cfg["configured"] else "false")
     rows.setdefault("backup_email", smtp_cfg["recipient"])
     rows.setdefault("backup_smtp_user", smtp_cfg["smtp_user"])
     rows.setdefault("backup_schedule_pkt", f"{BACKUP_HOUR_PKT:02d}:00 AM PKT")
@@ -1494,9 +1520,10 @@ def admin_update_setting(
         "backup_webhook_url_configured",
         "backup_resend_key_configured",
         "backup_https_configured",
+        "admin_discord_webhook_url_configured",
     ):
         return {"key": key, "value": "ignored"}
-    secret_keys = ("backup_smtp_pass", "backup_resend_key", "backup_webhook_url")
+    secret_keys = ("backup_smtp_pass", "backup_resend_key", "backup_webhook_url", "admin_discord_webhook_url")
     val = payload.value.strip() if key in secret_keys else payload.value
     if key in secret_keys and val == "":
         return {"key": key, "value": "unchanged"}
@@ -1519,6 +1546,38 @@ def admin_update_setting(
     invalidate_public_bootstrap_cache()
     invalidate_nearby_captains_cache()
     return {"key": s.key, "value": "" if key in secret_keys else s.value}
+
+
+@router.post("/discord-test")
+def admin_test_discord_alert(
+    current_user: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    cfg = resolve_discord_config(db)
+    if not cfg["configured"]:
+        raise HTTPException(status_code=400, detail="Discord webhook URL is not configured yet.")
+    sample_snapshot = {
+        "id": 0,
+        "booking_code": "MNS-TEST",
+        "service_type": "bike_ride",
+        "pickup_zone": "Main Bazar / Lari Adda",
+        "pickup_address": "Lari Adda Gate, Mansehra",
+        "drop_zone": "Hazara University",
+        "drop_address": "Hazara University Main Gate",
+        "distance_km": 4.5,
+        "final_fare": 150,
+        "payment_method": "cash",
+        "customer_notes": "Admin Discord live test alert",
+        "customer_name": current_user.full_name,
+        "customer_phone": current_user.phone,
+        "nearest_captains": [],
+        "customer_history": {"is_repeat_customer": True, "previous_bookings_count": 3, "avg_rating": 5.0},
+    }
+    payload = build_discord_booking_payload(sample_snapshot, event_kind="test")
+    ok, err = post_discord_webhook(cfg["webhook_url"], payload)
+    if not ok:
+        raise HTTPException(status_code=502, detail=f"Discord alert failed: {err}")
+    return {"status": "sent", "message": "Test notification delivered to Admin Discord!"}
 
 
 @router.get("/backups")

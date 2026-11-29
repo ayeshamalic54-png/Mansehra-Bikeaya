@@ -23,6 +23,8 @@ import {
   Siren,
   Trash2,
   Users,
+  Volume2,
+  VolumeX,
   Wallet,
   X,
 } from 'lucide-react';
@@ -41,9 +43,14 @@ import { AdminPeoplePanel } from '../components/admin/AdminPeoplePanel';
 import { AdminReportsPanel } from '../components/admin/AdminReportsPanel';
 import { formatPaymentMethodLabel, getRidePaymentBadgeState } from '../utils/paymentAccounts';
 import {
+  announceNewBookingVoice,
+  isVoiceAlertsEnabled,
   playRideAlertChime,
   requestRideNotificationsPermission,
+  setVoiceAlertsEnabled,
+  setupGlobalAudioUnlock,
   showBrowserRideNotification,
+  speakRideVoiceAlert,
   unlockRideAlertAudio,
 } from '../utils/rideAlerts';
 
@@ -116,8 +123,12 @@ export function AdminDashboard({ onOpenDownloads }) {
   const [alertsEnabled, setAlertsEnabled] = useState(
     typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted'
   );
+  const [voiceEnabled, setVoiceEnabled] = useState(() => isVoiceAlertsEnabled('admin'));
   const seenPendingIdsRef = useRef(null);
+  const waitingVoiceIdsRef = useRef(new Set());
   const seenSosIdsRef = useRef(null);
+
+  useEffect(() => setupGlobalAudioUnlock(), []);
 
   const policeNumber = bootstrap?.settings?.emergency_police_number || '15';
   const rescueNumber = bootstrap?.settings?.emergency_rescue_number || '1122';
@@ -159,6 +170,7 @@ export function AdminDashboard({ onOpenDownloads }) {
         const top = freshPending[0];
         setLiveBookingAlert(top);
         playRideAlertChime('admin');
+        announceNewBookingVoice(top, 'admin');
         const closest = top.nearest_captains?.[0];
         const capHint = closest
           ? `Nearest Captain: ${closest.full_name} (${closest.distance_km} km · ${closest.zone_name})`
@@ -168,6 +180,21 @@ export function AdminDashboard({ onOpenDownloads }) {
           `${top.customer?.full_name || 'Customer'}: ${top.pickup_zone} → ${top.drop_zone} · Rs. ${top.final_fare} · ${capHint}`,
           `admin-booking-${top.id}`
         );
+      } else {
+        // Re-alert Admin aloud once if a customer waits 60s+ with no Captain assigned
+        const nowMs = Date.now();
+        const waitingLong = pendingList.find(
+          (b) =>
+            !waitingVoiceIdsRef.current.has(b.id) &&
+            b.created_at &&
+            nowMs - new Date(b.created_at).getTime() >= 60000
+        );
+        if (waitingLong) {
+          waitingVoiceIdsRef.current.add(waitingLong.id);
+          setLiveBookingAlert(waitingLong);
+          playRideAlertChime('admin');
+          announceNewBookingVoice(waitingLong, 'admin', { isWaitingEscalation: true });
+        }
       }
     }
 
@@ -180,6 +207,10 @@ export function AdminDashboard({ onOpenDownloads }) {
         freshSos.forEach((s) => seenSosIdsRef.current.add(s.id));
         const topSos = freshSos[0];
         playRideAlertChime('sos');
+        speakRideVoiceAlert(
+          `Emergency SOS Alert! ${topSos.user_name} from ${topSos.zone_name || 'Mansehra'}! Check Police 15 or Rescue 1122 immediately!`,
+          { role: 'admin', delayMs: 600 }
+        );
         showBrowserRideNotification(
           `EMERGENCY SOS: ${topSos.user_name}`,
           `${topSos.user_phone} · ${topSos.zone_name} · Police ${policeNumber} / Rescue ${rescueNumber}`,
@@ -551,20 +582,48 @@ export function AdminDashboard({ onOpenDownloads }) {
             <button
               type="button"
               onClick={async () => {
+                const nextVoice = !voiceEnabled;
+                setVoiceEnabled(nextVoice);
+                setVoiceAlertsEnabled('admin', nextVoice);
                 const perm = await requestRideNotificationsPermission();
                 setAlertsEnabled(perm === 'granted');
-                playRideAlertChime('admin');
-                notify('Admin booking alert sound & notifications active!');
+                if (nextVoice) {
+                  playRideAlertChime('admin');
+                  speakRideVoiceAlert('SafarGo Admin loud voice alerts active hain!', {
+                    role: 'admin',
+                    delayMs: 450,
+                    force: true,
+                  });
+                  notify('Admin loud voice & sound alerts ON!');
+                } else {
+                  notify('Admin voice alerts muted (banner & Discord still active).');
+                }
               }}
               className={`px-3 py-2 rounded-xl text-xs font-bold border inline-flex items-center gap-1.5 ${
-                alertsEnabled
+                voiceEnabled
                   ? 'bg-emerald-50 border-emerald-200 text-[#008741]'
-                  : 'bg-slate-50 border-slate-200 text-slate-700'
+                  : 'bg-slate-100 border-slate-300 text-slate-600'
               }`}
-              title="Enable New Booking Sound & Alerts"
+              title="Toggle Admin Loud Voice & Chime Alerts"
             >
-              <Bell className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">{alertsEnabled ? 'Alerts On' : 'Enable Alerts'}</span>
+              {voiceEnabled ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+              <span className="hidden sm:inline">{voiceEnabled ? 'Voice On' : 'Voice Muted'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                unlockRideAlertAudio();
+                playRideAlertChime('admin');
+                speakRideVoiceAlert('Test Admin alert! Nayi SafarGo booking aa gayi hai!', {
+                  role: 'admin',
+                  delayMs: 500,
+                  force: true,
+                });
+              }}
+              className="hidden md:inline-flex px-2.5 py-2 rounded-xl text-xs font-bold border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-900"
+              title="Test Loud Voice Alert"
+            >
+              Test Voice
             </button>
             <button
               onClick={() => {

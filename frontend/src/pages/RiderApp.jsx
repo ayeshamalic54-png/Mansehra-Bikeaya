@@ -15,6 +15,8 @@ import {
   Siren,
   Star,
   User,
+  Volume2,
+  VolumeX,
   Wallet,
 } from 'lucide-react';
 import { apiRequest } from '../api/client';
@@ -32,9 +34,14 @@ import {
   getRidePaymentBadgeState,
 } from '../utils/paymentAccounts';
 import {
+  announceNewBookingVoice,
+  isVoiceAlertsEnabled,
   playRideAlertChime,
   requestRideNotificationsPermission,
+  setVoiceAlertsEnabled,
+  setupGlobalAudioUnlock,
   showBrowserRideNotification,
+  speakRideVoiceAlert,
   unlockRideAlertAudio,
 } from '../utils/rideAlerts';
 import { getReliableDevicePosition, watchReliableDevicePosition } from '../utils/deviceGps';
@@ -85,7 +92,10 @@ export function RiderApp({ onOpenDownloads }) {
   const [alertsEnabled, setAlertsEnabled] = useState(
     typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted'
   );
+  const [voiceEnabled, setVoiceEnabled] = useState(() => isVoiceAlertsEnabled('rider'));
   const seenJobIdsRef = useRef(null);
+
+  useEffect(() => setupGlobalAudioUnlock(), []);
   const [sosModalOpen, setSosModalOpen] = useState(false);
   const [mySosHistory, setMySosHistory] = useState([]);
   const [msg, setMsg] = useState('');
@@ -168,6 +178,7 @@ export function RiderApp({ onOpenDownloads }) {
           const topNew = brandNew.find((j) => j.is_closest_captain) || brandNew[0];
           setLiveRideAlert(topNew);
           playRideAlertChime(topNew.is_closest_captain ? 'closest' : 'captain');
+          announceNewBookingVoice(topNew, 'rider');
           showBrowserRideNotification(
             topNew.is_closest_captain
               ? `CLOSEST RIDE (${topNew.captain_distance_km ?? ''} km away)!`
@@ -1014,18 +1025,31 @@ export function RiderApp({ onOpenDownloads }) {
             <button
               type="button"
               onClick={async () => {
+                const nextVoice = !voiceEnabled;
+                setVoiceEnabled(nextVoice);
+                setVoiceAlertsEnabled('rider', nextVoice);
                 const perm = await requestRideNotificationsPermission();
                 setAlertsEnabled(perm === 'granted');
-                playRideAlertChime('captain');
+                if (nextVoice) {
+                  playRideAlertChime('closest');
+                  speakRideVoiceAlert(
+                    'SafarGo Captain loud voice alerts active hain! Nayi ride aate hi aunchi awaz mein bataya jayega!',
+                    { role: 'rider', delayMs: 500, force: true }
+                  );
+                  setMsg('Loud voice & ride chime alerts activated!');
+                } else {
+                  setMsg('Captain voice alerts muted.');
+                }
               }}
-              className={`p-1.5 sm:p-2 rounded-xl border text-xs font-bold inline-flex items-center gap-1 shadow-sm transition-all duration-200 hover:-translate-y-0.5 ${
-                alertsEnabled
+              className={`p-1.5 sm:px-2.5 sm:py-2 rounded-xl border text-xs font-extrabold inline-flex items-center gap-1 shadow-sm transition-all duration-200 hover:-translate-y-0.5 ${
+                voiceEnabled
                   ? 'bg-gradient-to-br from-sky-500 to-indigo-600 border-sky-300 text-white hover:from-amber-500 hover:to-orange-500 hover:border-amber-200'
                   : 'bg-gradient-to-br from-slate-800 to-slate-700 border-slate-500/60 text-slate-200 hover:from-amber-500 hover:to-orange-500 hover:text-white hover:border-amber-200'
               }`}
-              title="Enable Ride Sound & Notifications"
+              title="Toggle Loud Voice & Ride Sound Alerts"
             >
-              <Bell className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+              {voiceEnabled ? <Volume2 className="w-3.5 h-3.5 sm:w-4 sm:h-4" /> : <VolumeX className="w-3.5 h-3.5 sm:w-4 sm:h-4" />}
+              <span className="hidden sm:inline text-[11px]">{voiceEnabled ? 'Voice On' : 'Muted'}</span>
             </button>
             <button
               onClick={handleToggleOnline}
