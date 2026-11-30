@@ -379,7 +379,7 @@ class ReleaseUpdate(BaseModel):
 
 
 class SystemSettingUpdate(BaseModel):
-    value: str = Field("", max_length=255)
+    value: str = Field("", max_length=4000)
 
 
 class EmergencySosCreate(BaseModel):

@@ -24,6 +24,7 @@ import { useAuth } from '../context/AuthContext';
 import { BrandLogo } from '../components/BrandLogo';
 import { EmergencySosModal } from '../components/EmergencySosModal';
 import { InteractiveRoutePicker } from '../components/InteractiveRoutePicker';
+import { NoticeBoardBanner } from '../components/NoticeBoardBanner';
 import { PlacesDirectory } from '../components/PlacesDirectory';
 import { ReferralCard } from '../components/ReferralCard';
 import { SafarGoMap } from '../components/SafarGoMap';
@@ -665,6 +666,8 @@ export function CustomerApp({ onOpenDownloads }) {
       </header>
 
       <main className="max-w-3xl mx-auto px-4 py-5 space-y-4">
+        <NoticeBoardBanner audience="customer" settings={bootstrap?.settings || {}} />
+
         {topIncomingOffers.length > 0 && (
           <div className="p-4 rounded-2xl bg-gradient-to-r from-emerald-900 via-[#007D3D] to-teal-900 text-white shadow-lg border border-emerald-400/50 space-y-2.5 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">

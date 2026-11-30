@@ -14,6 +14,7 @@ import {
   LayoutDashboard,
   LogOut,
   MapPin,
+  Megaphone,
   Menu,
   PackagePlus,
   Pencil,
@@ -96,6 +97,7 @@ const NAV_GROUPS = [
   {
     group: 'Operations & Security',
     items: [
+      { id: 'notices', label: 'Notice Boards (3 Portals)', icon: Megaphone, badgeCls: 'bg-fuchsia-500/20 text-fuchsia-300' },
       { id: 'sos', label: 'Emergency SOS (15 / 1122)', icon: Siren, badgeCls: 'bg-rose-500/20 text-rose-400' },
       { id: 'tickets', label: 'Complaints & Support', icon: HelpCircle, badgeCls: 'bg-orange-500/15 text-orange-400' },
       { id: 'zones', label: 'Cities, Zones & Promos', icon: MapPin, badgeCls: 'bg-sky-500/15 text-sky-300' },
@@ -606,6 +608,17 @@ export function AdminDashboard({ onOpenDownloads }) {
                               {(kpis.pending_topup_count || 0) + (kpis.pending_settlement_count || 0)}
                             </span>
                           )}
+                        {item.id === 'notices' && (() => {
+                          const bs = bootstrap?.settings || {};
+                          const liveCnt = ['customer', 'bike', 'car'].filter(
+                            (aud) => String(bs[`notice_${aud}_enabled`] ?? 'false').toLowerCase() === 'true'
+                          ).length;
+                          return liveCnt > 0 ? (
+                            <span className="px-1.5 py-0.5 rounded-full bg-emerald-400 text-slate-950 font-extrabold text-[10px] mono-num">
+                              {liveCnt} ON
+                            </span>
+                          ) : null;
+                        })()}
                         {item.id === 'sos' && (overview?.active_sos_alerts?.length || 0) > 0 && (
                           <span className="px-1.5 py-0.5 rounded-full bg-rose-600 text-white font-extrabold text-[10px] mono-num animate-pulse">
                             {overview.active_sos_alerts.length}
@@ -1876,8 +1889,13 @@ export function AdminDashboard({ onOpenDownloads }) {
           {/* 7. REPORTS */}
           {subpage === 'reports' && <AdminReportsPanel onNotify={notify} settings={bootstrap?.settings || {}} />}
 
-          {/* 8, 9, 10. RELEASES, TICKETS, ZONES/PROMOS, DB BACKUPS, PASSWORDS & SETTINGS */}
-          {(subpage === 'releases' || subpage === 'tickets' || subpage === 'zones' || subpage === 'backups' || subpage === 'settings') && (
+          {/* 8, 9, 10. RELEASES, TICKETS, ZONES/PROMOS, NOTICE BOARDS, DB BACKUPS & SETTINGS */}
+          {(subpage === 'releases' ||
+            subpage === 'tickets' ||
+            subpage === 'zones' ||
+            subpage === 'notices' ||
+            subpage === 'backups' ||
+            subpage === 'settings') && (
             <AdminOperationsPanel
               subpage={subpage}
               onNotify={notify}

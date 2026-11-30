@@ -207,6 +207,8 @@ def ensure_schema_migrations() -> None:
                     "WHERE is_verified = TRUE AND verification_status != 'verified'"
                 )
             )
+        if is_pg and "system_settings" in tables:
+            conn.execute(text("ALTER TABLE system_settings ALTER COLUMN value TYPE TEXT"))
 
 
 def _run_scheduled_pkt_backup_if_due() -> None:

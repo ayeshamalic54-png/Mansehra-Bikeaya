@@ -3183,6 +3183,76 @@ def test_live_auto_update_cache_headers_and_build_signature(client):
         assert "immutable" in asset_res.headers.get("cache-control", "")
 
 
+def test_separate_notice_boards_settings_and_long_text(client):
+    admin_token = client.post(
+        "/api/auth/login",
+        json={"phone_or_email": "03139620729", "password": "superadmin99"},
+    ).json()["access_token"]
+
+    boot0 = client.get("/api/public/bootstrap").json()["settings"]
+    assert boot0["notice_customer_enabled"] == "false"
+    assert boot0["notice_bike_enabled"] == "false"
+    assert boot0["notice_car_enabled"] == "false"
+
+    long_cust_body = (
+        "Assalam o Alaikum SafarGo Customers!\n"
+        + ("Mansehra, Hazara University aur Abbottabad ke liye naya seasonal fare update aur promo active hai. " * 4)
+    ).strip()
+    assert len(long_cust_body) > 300
+
+    updates = {
+        "notice_customer_enabled": "true",
+        "notice_customer_title": "Customer Eid & Discount Notice",
+        "notice_customer_body": long_cust_body,
+        "notice_customer_theme": "violet",
+        "notice_bike_enabled": "true",
+        "notice_bike_title": "Bike Captains Important Notice",
+        "notice_bike_body": "Helmet aur rate card follow karein — aaj bonus rides open hain!",
+        "notice_bike_theme": "emerald",
+        "notice_car_enabled": "true",
+        "notice_car_title": "AC Car Captains Airport Circular",
+        "notice_car_body": "Islamabad Airport & Haripur intercity rides par AC zaroor ON rakhein.",
+        "notice_car_theme": "sky",
+    }
+    try:
+        for k, v in updates.items():
+            res = client.put(
+                f"/api/admin/settings/{k}",
+                headers=_auth_header(admin_token),
+                json={"value": v},
+            )
+            assert res.status_code == 200, res.text
+            assert res.json()["value"] == v
+
+        boot1 = client.get("/api/public/bootstrap").json()["settings"]
+        for k, v in updates.items():
+            assert boot1[k] == v
+
+        # Turn Bike notice OFF independently without touching Customer or AC Car notices
+        assert (
+            client.put(
+                "/api/admin/settings/notice_bike_enabled",
+                headers=_auth_header(admin_token),
+                json={"value": "false"},
+            ).status_code
+            == 200
+        )
+        boot2 = client.get("/api/public/bootstrap").json()["settings"]
+        assert boot2["notice_customer_enabled"] == "true"
+        assert boot2["notice_bike_enabled"] == "false"
+        assert boot2["notice_car_enabled"] == "true"
+    finally:
+        for aud, def_theme in (("customer", "violet"), ("bike", "emerald"), ("car", "sky")):
+            for k, v in (
+                (f"notice_{aud}_enabled", "false"),
+                (f"notice_{aud}_title", ""),
+                (f"notice_{aud}_body", ""),
+                (f"notice_{aud}_theme", def_theme),
+            ):
+                client.put(f"/api/admin/settings/{k}", headers=_auth_header(admin_token), json={"value": v})
+
+
+
 
 
 

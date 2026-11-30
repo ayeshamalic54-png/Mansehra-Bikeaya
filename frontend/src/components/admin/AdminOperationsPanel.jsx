@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
+  Bike,
+  Car,
   Check,
   CheckCircle2,
   Copy,
@@ -8,17 +10,21 @@ import {
   HardDrive,
   KeyRound,
   Mail,
+  Megaphone,
   Pencil,
   RefreshCw,
   RotateCcw,
   ShieldCheck,
+  Sparkles,
   Trash2,
   Upload,
+  Users,
   X,
 } from 'lucide-react';
 import { apiRequest, downloadAuthenticatedCsv, uploadAuthenticatedFile } from '../../api/client';
 import { useAuth } from '../../context/AuthContext';
 import { StatusBadge } from '../StatusBadge';
+import { NOTICE_AUDIENCE_META, NOTICE_THEMES, NoticeBoardBanner } from '../NoticeBoardBanner';
 import { getSupportCategoryMeta } from '../../utils/supportCategories';
 
 export function AdminOperationsPanel({ subpage, onNotify, onRefreshBootstrap }) {
@@ -68,6 +74,7 @@ export function AdminOperationsPanel({ subpage, onNotify, onRefreshBootstrap }) 
   });
   const [adminNewPassword, setAdminNewPassword] = useState('');
   const [sysSettings, setSysSettings] = useState({});
+  const [savingNoticeAud, setSavingNoticeAud] = useState('');
 
   // Database Backup & Restore state
   const [backupState, setBackupState] = useState(null);
@@ -109,7 +116,7 @@ export function AdminOperationsPanel({ subpage, onNotify, onRefreshBootstrap }) 
           backup_webhook_url: '',
           backup_resend_key: '',
         });
-      } else if (subpage === 'settings') {
+      } else if (subpage === 'settings' || subpage === 'notices') {
         setSysSettings(await apiRequest('/api/admin/settings'));
       }
     } catch (err) {
@@ -1213,6 +1220,310 @@ export function AdminOperationsPanel({ subpage, onNotify, onRefreshBootstrap }) 
               )}
             </tbody>
           </table>
+        </div>
+      </div>
+    );
+  }
+
+  if (subpage === 'notices') {
+    const noticeSpecs = [
+      {
+        audience: 'customer',
+        title: '1. Customer Portal Notice Board',
+        subtitle: 'Sirf Customer login / portal screen ke upar nazar aayega (Riders ko nahi dikhega).',
+        headerCls: 'from-violet-700 via-purple-700 to-fuchsia-700',
+        borderCls: 'border-fuchsia-200',
+        defaultTheme: 'violet',
+        icon: Users,
+        titlePlaceholder: 'e.g. Eid Offer / Zaroori Elan (Urdu ya English)',
+        bodyPlaceholder:
+          'e.g. Tamam muazziz customers ke liye khushkhabri! Aaj sham 5 bajay tak Haripur aur Mansehra rides par special discount chal raha hai.',
+      },
+      {
+        audience: 'bike',
+        title: '2. Bike Captain Notice Board',
+        subtitle: 'Sirf Bike Riders ki screen ke upar nazar aayega (Car Captains & Customers ko nahi dikhega).',
+        headerCls: 'from-emerald-700 via-[#009E4D] to-teal-700',
+        borderCls: 'border-emerald-200',
+        defaultTheme: 'emerald',
+        icon: Bike,
+        titlePlaceholder: 'e.g. Bike Captains Weekly Bonus Notice',
+        bodyPlaceholder:
+          'e.g. Tamam Bike Captains duty par helmet aur SafarGo rate card zaroor follow karein. Aaj peak hours mein double rides hasil karein!',
+      },
+      {
+        audience: 'car',
+        title: '3. AC Car Captain Notice Board',
+        subtitle: 'Sirf AC Car Riders ki screen ke upar nazar aayega (Bike Riders & Customers ko nahi dikhega).',
+        headerCls: 'from-sky-600 via-blue-700 to-indigo-800',
+        borderCls: 'border-sky-200',
+        defaultTheme: 'sky',
+        icon: Car,
+        titlePlaceholder: 'e.g. AC Car & Intercity Notice',
+        bodyPlaceholder:
+          'e.g. Tamam AC Car Captains Islamabad Airport, Abbottabad aur Haripur bookings ke waqt gari ka AC aur safai behtareen rakhein.',
+      },
+    ];
+
+    const saveSingleBoard = async (aud, overrideEnabled = null) => {
+      const prefix = `notice_${aud}`;
+      const defTheme = NOTICE_AUDIENCE_META[aud]?.defaultTheme || 'violet';
+      const nextEnabled =
+        overrideEnabled !== null
+          ? overrideEnabled
+          : String(sysSettings[`${prefix}_enabled`] ?? 'false').toLowerCase() === 'true';
+      const nextTitle = String(sysSettings[`${prefix}_title`] ?? '').trim();
+      const nextBody = String(sysSettings[`${prefix}_body`] ?? '').trim();
+      const nextTheme = String(sysSettings[`${prefix}_theme`] || defTheme).toLowerCase();
+
+      if (nextEnabled && !nextTitle && !nextBody) {
+        onNotify('Notice ON karne se pehle Title ya Message zaroor likhein!', true);
+        return;
+      }
+
+      setSavingNoticeAud(aud);
+      try {
+        const pairs = [
+          [`${prefix}_enabled`, nextEnabled ? 'true' : 'false'],
+          [`${prefix}_title`, nextTitle],
+          [`${prefix}_body`, nextBody],
+          [`${prefix}_theme`, nextTheme],
+        ];
+        await Promise.all(
+          pairs.map(([k, v]) =>
+            apiRequest(`/api/admin/settings/${k}`, {
+              method: 'PUT',
+              body: { value: v },
+            })
+          )
+        );
+        setSysSettings((prev) => ({
+          ...prev,
+          [`${prefix}_enabled`]: nextEnabled ? 'true' : 'false',
+          [`${prefix}_title`]: nextTitle,
+          [`${prefix}_body`]: nextBody,
+          [`${prefix}_theme`]: nextTheme,
+        }));
+        await onRefreshBootstrap();
+        const label = NOTICE_AUDIENCE_META[aud]?.label || 'Notice Board';
+        onNotify(
+          nextEnabled
+            ? `${label} saved & turned ON — users ki screen par live show ho raha hai!`
+            : `${label} saved & turned OFF.`
+        );
+      } catch (err) {
+        onNotify(err.message, true);
+      } finally {
+        setSavingNoticeAud('');
+      }
+    };
+
+    return (
+      <div className="space-y-5 text-xs">
+        <div className="rounded-3xl bg-gradient-to-r from-slate-900 via-indigo-950 to-emerald-950 text-white p-5 border border-indigo-400/30 shadow-lg flex flex-wrap items-center justify-between gap-3">
+          <div className="space-y-1">
+            <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-400 text-slate-950 text-[10px] font-extrabold">
+              <Megaphone className="w-3.5 h-3.5" />
+              SEPARATE LIVE ANNOUNCEMENT BOARDS
+            </div>
+            <h2 className="text-base sm:text-lg font-extrabold">
+              3 Separate Notice Boards — Customer, Bike Captain &amp; AC Car Captain
+            </h2>
+            <p className="text-slate-300 max-w-2xl">
+              Har category ka notice bilkul alag hai. Admin jab chahe kisi bhi portal ka notice ON/OFF kare, Urdu ya English mein likhe, aur save karte hi un ki screen ke upar colorful card show ho jayega.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2 text-[11px] font-extrabold">
+            {noticeSpecs.map((sp) => {
+              const on = String(sysSettings[`notice_${sp.audience}_enabled`] ?? 'false').toLowerCase() === 'true';
+              return (
+                <span
+                  key={sp.audience}
+                  className={`px-3 py-1.5 rounded-full border ${
+                    on
+                      ? 'bg-emerald-400 text-slate-950 border-white/60'
+                      : 'bg-white/10 text-slate-200 border-white/20'
+                  }`}
+                >
+                  {sp.audience.toUpperCase()}: {on ? 'ON ✓' : 'OFF'}
+                </span>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="space-y-6">
+          {noticeSpecs.map((spec) => {
+            const prefix = `notice_${spec.audience}`;
+            const isOn = String(sysSettings[`${prefix}_enabled`] ?? 'false').toLowerCase() === 'true';
+            const titleVal = sysSettings[`${prefix}_title`] ?? '';
+            const bodyVal = sysSettings[`${prefix}_body`] ?? '';
+            const themeVal = sysSettings[`${prefix}_theme`] || spec.defaultTheme;
+            const SpecIcon = spec.icon;
+            const isSaving = savingNoticeAud === spec.audience;
+
+            return (
+              <div
+                key={spec.audience}
+                className={`bg-white border-2 ${spec.borderCls} rounded-3xl overflow-hidden shadow-sm`}
+              >
+                <div className={`bg-gradient-to-r ${spec.headerCls} text-white px-5 py-4 flex flex-wrap items-center justify-between gap-3`}>
+                  <div className="flex items-center gap-3">
+                    <div className="w-10 h-10 rounded-2xl bg-white/20 border border-white/30 flex items-center justify-center shrink-0">
+                      <SpecIcon className="w-5 h-5 text-white" />
+                    </div>
+                    <div>
+                      <div className="font-extrabold text-sm sm:text-base">{spec.title}</div>
+                      <div className="text-[11px] text-white/85">{spec.subtitle}</div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isSaving}
+                    onClick={() => saveSingleBoard(spec.audience, !isOn)}
+                    className={`px-4 py-2 rounded-full font-extrabold text-xs shadow-md transition cursor-pointer ${
+                      isOn
+                        ? 'bg-emerald-300 text-slate-950 hover:bg-amber-300'
+                        : 'bg-slate-950/60 text-white border border-white/30 hover:bg-slate-900'
+                    }`}
+                  >
+                    {isOn ? 'NOTICE ON ✓ (Click to Turn OFF)' : 'NOTICE OFF (Click to Turn ON)'}
+                  </button>
+                </div>
+
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    saveSingleBoard(spec.audience);
+                  }}
+                  className="p-5 space-y-4"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="space-y-1.5">
+                      <div className="font-bold text-slate-700">Notice Color Style (Card Theme)</div>
+                      <div className="flex flex-wrap gap-2">
+                        {Object.entries(NOTICE_THEMES).map(([key, th]) => {
+                          const picked = themeVal === key;
+                          return (
+                            <button
+                              key={key}
+                              type="button"
+                              onClick={() =>
+                                setSysSettings((prev) => ({ ...prev, [`${prefix}_theme`]: key }))
+                              }
+                              className={`px-3 py-1.5 rounded-xl border font-extrabold inline-flex items-center gap-1.5 transition cursor-pointer ${
+                                picked
+                                  ? 'bg-slate-900 text-white border-slate-900 shadow-xs'
+                                  : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                              }`}
+                            >
+                              <span className={`w-3.5 h-3.5 rounded-full bg-gradient-to-br ${th.swatch} inline-block`} />
+                              {th.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="min-w-[190px]">
+                      <label className="font-bold text-slate-700 block mb-1">Visibility Status</label>
+                      <select
+                        value={isOn ? 'true' : 'false'}
+                        onChange={(e) =>
+                          setSysSettings((prev) => ({ ...prev, [`${prefix}_enabled`]: e.target.value }))
+                        }
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 font-extrabold text-slate-900"
+                      >
+                        <option value="true">ON — Show at Top of Screen</option>
+                        <option value="false">OFF — Hidden from Users</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="font-bold text-slate-700 block mb-1">
+                      Notice Headline / Title (Urdu ya English)
+                    </label>
+                    <input
+                      type="text"
+                      dir="auto"
+                      maxLength={140}
+                      placeholder={spec.titlePlaceholder}
+                      value={titleVal}
+                      onChange={(e) =>
+                        setSysSettings((prev) => ({ ...prev, [`${prefix}_title`]: e.target.value }))
+                      }
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:border-[#009E4D] focus:outline-none font-bold text-slate-900"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="font-bold text-slate-700 block mb-1">
+                      Notice Message Details (Multiple lines supported)
+                    </label>
+                    <textarea
+                      rows={3}
+                      dir="auto"
+                      maxLength={2500}
+                      placeholder={spec.bodyPlaceholder}
+                      value={bodyVal}
+                      onChange={(e) =>
+                        setSysSettings((prev) => ({ ...prev, [`${prefix}_body`]: e.target.value }))
+                      }
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:border-[#009E4D] focus:outline-none font-medium text-slate-900"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-extrabold uppercase tracking-wider text-slate-400 inline-flex items-center gap-1">
+                      <Sparkles className="w-3.5 h-3.5 text-amber-500" />
+                      Live Screen Preview ({spec.audience.toUpperCase()})
+                    </div>
+                    <NoticeBoardBanner
+                      audience={spec.audience}
+                      previewData={{
+                        enabled: isOn ? 'true' : 'false',
+                        title: titleVal,
+                        body: bodyVal,
+                        theme: themeVal,
+                      }}
+                    />
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <button
+                      type="submit"
+                      disabled={isSaving}
+                      className="px-5 py-2.5 rounded-xl bg-[#009E4D] hover:bg-[#008741] disabled:opacity-60 text-white font-extrabold inline-flex items-center gap-1.5 shadow-sm"
+                    >
+                      <CheckCircle2 className="w-4 h-4" />
+                      {isSaving ? 'Saving...' : `Save ${spec.audience === 'customer' ? 'Customer' : spec.audience === 'bike' ? 'Bike Captain' : 'AC Car Captain'} Notice`}
+                    </button>
+                    {!isOn && (titleVal.trim() || bodyVal.trim()) && (
+                      <button
+                        type="button"
+                        disabled={isSaving}
+                        onClick={() => saveSingleBoard(spec.audience, true)}
+                        className="px-4 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold"
+                      >
+                        Save &amp; Turn ON Now
+                      </button>
+                    )}
+                    {isOn && (
+                      <button
+                        type="button"
+                        disabled={isSaving}
+                        onClick={() => saveSingleBoard(spec.audience, false)}
+                        className="px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-rose-50 text-slate-700 hover:text-rose-700 font-bold"
+                      >
+                        Turn OFF Notice
+                      </button>
+                    )}
+                  </div>
+                </form>
+              </div>
+            );
+          })}
         </div>
       </div>
     );

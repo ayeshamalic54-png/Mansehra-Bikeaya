@@ -25,6 +25,7 @@ import { useAuth } from '../context/AuthContext';
 import { CaptainPhotoUploads } from '../components/CaptainPhotoUploads';
 import { CustomerHistoryBadge } from '../components/CustomerHistoryBadge';
 import { EmergencySosModal } from '../components/EmergencySosModal';
+import { NoticeBoardBanner } from '../components/NoticeBoardBanner';
 import { PlacesDirectory } from '../components/PlacesDirectory';
 import { ReferralCard } from '../components/ReferralCard';
 import { SafarGoMap } from '../components/SafarGoMap';
@@ -1128,6 +1129,11 @@ export function RiderApp({ onOpenDownloads }) {
       </header>
 
       <main className="max-w-3xl mx-auto px-4 py-5 space-y-4">
+        <NoticeBoardBanner
+          audience={isCarCaptain ? 'car' : 'bike'}
+          settings={bootstrap?.settings || {}}
+        />
+
         {liveRideAlert && (
           <div className="p-4 rounded-2xl bg-gradient-to-r from-[#009E4D] to-emerald-700 text-white shadow-lg border border-emerald-300/40 space-y-3 animate-pulse-once">
             <div className="flex flex-wrap items-center justify-between gap-3">

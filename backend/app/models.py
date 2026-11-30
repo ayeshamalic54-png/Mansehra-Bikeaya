@@ -288,7 +288,7 @@ class SystemSetting(Base):
     __tablename__ = "system_settings"
 
     key = Column(String(80), primary_key=True)
-    value = Column(String(255), nullable=False)
+    value = Column(Text, nullable=False)
     updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
 
 
