@@ -8,7 +8,7 @@ import { RiderApp } from './pages/RiderApp';
 import { AdminDashboard } from './pages/AdminDashboard';
 
 function AppRouter() {
-  const { user, loading, serverWaking, dbError, refreshBootstrap } = useAuth();
+  const { user, loading, serverWaking, updatingApp, dbError, refreshBootstrap } = useAuth();
   const [retryingDb, setRetryingDb] = useState(false);
   const [guestRoute, setGuestRoute] = useState(() => {
     if (typeof window === 'undefined') return 'landing';
@@ -21,7 +21,7 @@ function AppRouter() {
     () => typeof window !== 'undefined' && window.location.pathname === '/downloads'
   );
 
-  if (loading) {
+  if (loading || updatingApp) {
     return (
       <div className="min-h-screen flex items-center justify-center p-4">
         <div className="text-center space-y-2.5 max-w-xs">
@@ -29,11 +29,17 @@ function AppRouter() {
             S
           </div>
           <div className="text-sm font-extrabold text-slate-900">
-            {serverWaking ? 'Waking SafarGo Live Server...' : 'Loading SafarGo...'}
+            {updatingApp
+              ? 'Updating SafarGo App Live...'
+              : serverWaking
+              ? 'Waking SafarGo Live Server...'
+              : 'Loading SafarGo...'}
           </div>
-          {serverWaking && (
+          {(serverWaking || updatingApp) && (
             <div className="text-xs text-slate-500">
-              Server is waking from sleep — auto-connecting (10–30s)...
+              {updatingApp
+                ? 'Loading the latest live version automatically (no uninstall needed)...'
+                : 'Server is waking from sleep — auto-connecting (10–30s)...'}
             </div>
           )}
         </div>

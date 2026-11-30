@@ -400,12 +400,23 @@ public class MainActivity extends AppCompatActivity {
             }
         });
 
-        webView.loadUrl(APP_URL);
+        // Clear stale HTTP disk cache on startup while preserving localStorage login & cookies
+        webView.clearCache(true);
+        java.util.Map<String, String> noCacheHeaders = new java.util.HashMap<>();
+        noCacheHeaders.put("Cache-Control", "no-cache");
+        noCacheHeaders.put("Pragma", "no-cache");
+        webView.loadUrl(APP_URL, noCacheHeaders);
     }
 
     @Override
     protected void onResume() {
         super.onResume();
+        if (webView != null) {
+            webView.post(() -> webView.evaluateJavascript(
+                    "window.dispatchEvent(new Event('safargo-app-resume'));",
+                    null
+            ));
+        }
         if (hasLocationPermission()) {
             requestNativeSingleFix();
             if (webView != null) {

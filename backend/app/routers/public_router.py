@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session, defer, joinedload
 from app.database import get_db
 from app.models import AppRelease, MansehraZone, PricingRule, RiderProfile, SystemSetting, User
 from app.schemas import FareEstimateRequest
+from app.services.build_info import get_frontend_build_signature
 from app.services.finance import estimate_booking_fare, get_topup_policy, haversine_km
 
 router = APIRouter(prefix="/api/public", tags=["Public"])
@@ -42,11 +43,12 @@ def _use_public_cache() -> bool:
 
 @router.get("/bootstrap")
 def get_public_bootstrap(db: Session = Depends(get_db)):
+    sig = get_frontend_build_signature()
     if _use_public_cache():
         now = time.monotonic()
         with _CACHE_LOCK:
             if _BOOTSTRAP_CACHE["data"] is not None and now < _BOOTSTRAP_CACHE["expires_at"]:
-                return _BOOTSTRAP_CACHE["data"]
+                return {**_BOOTSTRAP_CACHE["data"], **sig}
 
     zones = (
         db.query(MansehraZone)
@@ -121,7 +123,7 @@ def get_public_bootstrap(db: Session = Depends(get_db)):
         with _CACHE_LOCK:
             _BOOTSTRAP_CACHE["data"] = payload
             _BOOTSTRAP_CACHE["expires_at"] = time.monotonic() + _BOOTSTRAP_TTL_SEC
-    return payload
+    return {**payload, **sig}
 
 
 @router.post("/estimate")

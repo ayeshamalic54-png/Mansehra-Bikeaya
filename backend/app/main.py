@@ -5,7 +5,7 @@ import threading
 import time
 from contextlib import asynccontextmanager
 from typing import Optional
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse
@@ -14,6 +14,7 @@ from sqlalchemy import inspect, text
 from sqlalchemy.exc import OperationalError
 from app.config import CORS_ORIGINS, FRONTEND_DIST_DIR
 from app.database import Base, DatabaseUnavailableError, SessionLocal, engine, register_db_init_hook
+from app.services.build_info import get_frontend_build_signature
 from app.routers import (
     admin_router,
     auth_router,
@@ -304,6 +305,29 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
+@app.middleware("http")
+async def add_cache_control_headers(request: Request, call_next):
+    response = await call_next(request)
+    path = request.url.path or "/"
+    if path.startswith("/assets/"):
+        if response.status_code == 200 and "cache-control" not in response.headers:
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        return response
+
+    last_seg = path.rsplit("/", 1)[-1]
+    is_spa_or_shell = (
+        path in ("/", "/sw.js", "/manifest.json")
+        or path.endswith(".html")
+        or "." not in last_seg
+    )
+    is_uncached_api = path.startswith("/api/") and not path.startswith("/api/public/tts/")
+    if is_spa_or_shell or is_uncached_api:
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+        response.headers["Pragma"] = "no-cache"
+        response.headers["Expires"] = "0"
+    return response
+
 app.include_router(auth_router.router)
 app.include_router(public_router.router)
 app.include_router(bookings_router.router)
@@ -320,12 +344,15 @@ def health_check(verify_db: bool = Query(default=False)):
     if verify_db or not _db_state["ready"]:
         if verify_db:
             initialize_database_once(force=True)
+    sig = get_frontend_build_signature()
     return {
         "status": "ok",
         "service": "safargo",
         "database": _db_state["status"],
         "database_ready": bool(_db_state["ready"]),
         "database_error": _db_state["error"],
+        "build_id": sig["build_id"],
+        "asset_script": sig["asset_script"],
     }
 
 

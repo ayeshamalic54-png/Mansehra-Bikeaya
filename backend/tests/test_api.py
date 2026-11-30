@@ -3151,6 +3151,39 @@ def test_colorful_signup_notifications_and_referral_off_hiding(client, monkeypat
             client.delete(f"/api/admin/customers/{cid}", headers=_auth_header(admin_token))
 
 
+def test_live_auto_update_cache_headers_and_build_signature(client):
+    from app.config import FRONTEND_DIST_DIR
+
+    health = client.get("/api/health")
+    assert health.status_code == 200
+    assert "no-store" in health.headers.get("cache-control", "")
+    h_json = health.json()
+    assert "build_id" in h_json and "asset_script" in h_json
+
+    boot = client.get("/api/public/bootstrap")
+    assert boot.status_code == 200
+    assert "no-store" in boot.headers.get("cache-control", "")
+    b_json = boot.json()
+    assert b_json["build_id"] == h_json["build_id"]
+    assert b_json["asset_script"] == h_json["asset_script"]
+
+    if (FRONTEND_DIST_DIR / "index.html").exists():
+        root_res = client.get("/")
+        assert root_res.status_code == 200
+        assert "no-store" in root_res.headers.get("cache-control", "")
+        assert h_json["build_id"] != "dev"
+        assert (h_json["asset_script"] or "").startswith("/assets/index-")
+
+        sw_res = client.get("/sw.js")
+        assert sw_res.status_code == 200
+        assert "no-store" in sw_res.headers.get("cache-control", "")
+
+        asset_res = client.get(h_json["asset_script"])
+        assert asset_res.status_code == 200
+        assert "immutable" in asset_res.headers.get("cache-control", "")
+
+
+
 
 
 
