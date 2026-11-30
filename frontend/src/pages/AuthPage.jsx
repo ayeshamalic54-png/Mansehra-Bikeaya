@@ -41,6 +41,13 @@ export function AuthPage({ onNavigate }) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
+  const refProgramOn = bootstrap?.settings?.referral_program_enabled !== 'false';
+  const refTrackOn =
+    refProgramOn &&
+    (role === 'rider'
+      ? bootstrap?.settings?.referral_captain_enabled !== 'false'
+      : bootstrap?.settings?.referral_customer_enabled !== 'false');
+
   const handlePhotoChange = (key, dataUrl) => {
     setPhotos((prev) => ({ ...prev, [key]: dataUrl }));
   };
@@ -59,7 +66,7 @@ export function AuthPage({ onNavigate }) {
           email: email || null,
           password,
           role,
-          referral_code: referralCode.trim() ? referralCode.trim().toUpperCase() : null,
+          referral_code: refTrackOn && referralCode.trim() ? referralCode.trim().toUpperCase() : null,
           cnic_number: role === 'rider' ? cnic : null,
           vehicle_type: role === 'rider' ? vehicleType : null,
           bike_model: role === 'rider' ? bikeModel : null,
@@ -240,7 +247,7 @@ export function AuthPage({ onNavigate }) {
                     </div>
                   </div>
 
-                  {bootstrap?.settings?.referral_program_enabled !== 'false' && (
+                  {refTrackOn && (
                     <div>
                       <label className="font-bold text-slate-700 block mb-1">
                         Referral Code (Optional)

@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { Check, Copy, Gift, Share2, Sparkles, Users } from 'lucide-react';
 import { apiRequest } from '../api/client';
 
-export function ReferralCard({ data, onReload, role = 'customer' }) {
+export function ReferralCard({ data, onReload, role = 'customer', settings = null }) {
   const [applyInput, setApplyInput] = useState('');
   const [applying, setApplying] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -14,7 +14,19 @@ export function ReferralCard({ data, onReload, role = 'customer' }) {
 
   const policy = data.policy || {};
   const isCaptain = role === 'rider';
-  const trackActive = isCaptain ? Boolean(policy.captain_active) : Boolean(policy.customer_active);
+  const masterEnabled =
+    settings?.referral_program_enabled !== 'false' &&
+    policy.program_enabled !== false &&
+    data.enabled !== false;
+  const roleSettingEnabled = isCaptain
+    ? settings?.referral_captain_enabled !== 'false'
+    : settings?.referral_customer_enabled !== 'false';
+  const trackActive =
+    masterEnabled &&
+    roleSettingEnabled &&
+    (isCaptain ? policy.captain_active !== false : policy.customer_active !== false);
+
+  if (!trackActive || !data.referral_code) return null;
   const baseOrigin =
     typeof window !== 'undefined' && window.location?.origin
       ? window.location.origin

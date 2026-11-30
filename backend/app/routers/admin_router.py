@@ -77,6 +77,7 @@ from app.services.backup import (
 )
 from app.services.discord_notify import (
     build_discord_booking_payload,
+    notify_admin_discord_new_signup,
     post_discord_webhook,
     resolve_discord_config,
     schedule_admin_discord_booking_alerts,
@@ -274,6 +275,65 @@ def admin_overview(
         .all()
     )
 
+    recent_user_rows = (
+        db.query(User)
+        .options(
+            joinedload(User.rider_profile)
+            .defer(RiderProfile.rider_photo)
+            .defer(RiderProfile.vehicle_photo)
+            .defer(RiderProfile.cnic_front_photo)
+            .defer(RiderProfile.cnic_back_photo),
+        )
+        .filter(User.role.in_(["customer", "rider"]))
+        .order_by(User.created_at.desc(), User.id.desc())
+        .limit(12)
+        .all()
+    )
+    reg_rider_user_ids = [u.id for u in recent_user_rows if u.role == "rider"]
+    reg_doc_counts = {}
+    if reg_rider_user_ids:
+        flag_rows = (
+            db.query(
+                RiderProfile.user_id,
+                case((func.length(func.coalesce(RiderProfile.rider_photo, "")) > 0, 1), else_=0),
+                case((func.length(func.coalesce(RiderProfile.vehicle_photo, "")) > 0, 1), else_=0),
+                case((func.length(func.coalesce(RiderProfile.cnic_front_photo, "")) > 0, 1), else_=0),
+                case((func.length(func.coalesce(RiderProfile.cnic_back_photo, "")) > 0, 1), else_=0),
+            )
+            .filter(RiderProfile.user_id.in_(reg_rider_user_ids))
+            .all()
+        )
+        reg_doc_counts = {uid: int(f1 + f2 + f3 + f4) for uid, f1, f2, f3, f4 in flag_rows}
+
+    recent_registrations = []
+    for u in recent_user_rows:
+        rp_u = u.rider_profile if u.role == "rider" else None
+        recent_registrations.append(
+            {
+                "id": u.id,
+                "full_name": u.full_name,
+                "phone": u.phone,
+                "email": u.email,
+                "role": u.role,
+                "vehicle_type": rp_u.vehicle_type if rp_u else None,
+                "bike_model": rp_u.bike_model if rp_u else None,
+                "bike_plate": rp_u.bike_plate if rp_u else None,
+                "zone_name": rp_u.zone_name if rp_u else None,
+                "is_verified": bool(rp_u.is_verified) if rp_u else True,
+                "verification_status": rp_u.verification_status if rp_u else "verified",
+                "docs_count": reg_doc_counts.get(u.id, 0) if rp_u else 0,
+                "created_at": u.created_at,
+            }
+        )
+
+    today_new_users = (
+        db.query(User.role, User.created_at)
+        .filter(User.role.in_(["customer", "rider"]), User.created_at >= today_start)
+        .all()
+    )
+    today_new_customers = sum(1 for role_val, dt in today_new_users if role_val == "customer" and _as_utc(dt) >= today_start)
+    today_new_captains = sum(1 for role_val, dt in today_new_users if role_val == "rider" and _as_utc(dt) >= today_start)
+
     return {
         "kpis": {
             "today_total_rides": len(today_bookings),
@@ -284,6 +344,8 @@ def admin_overview(
             "today_topup_fees": today_topups,
             "today_expenses": today_expenses,
             "today_admin_profit": today_net_profit,
+            "today_new_customers": today_new_customers,
+            "today_new_captains": today_new_captains,
             "all_time_completed_rides": len(completed_all),
             "all_time_gross_fare": total_gross,
             "all_time_admin_commission": total_commission,
@@ -303,6 +365,7 @@ def admin_overview(
         },
         "over_limit_riders": over_limit_riders,
         "recent_bookings": recent_serialized,
+        "recent_registrations": recent_registrations,
         "active_sos_alerts": [serialize_sos_alert(a) for a in active_sos_rows],
     }
 
@@ -931,6 +994,10 @@ def admin_create_rider(
             rp.verification_status = "pending"
     db.add(rp)
     db.commit()
+    try:
+        notify_admin_discord_new_signup(db, user, rider_profile=rp, added_by_admin=True)
+    except Exception:
+        pass
     return {"id": user.id, "full_name": user.full_name, "phone": user.phone, "bike_plate": rp.bike_plate}
 
 
@@ -1162,6 +1229,10 @@ def admin_create_customer(
     db.add(c)
     db.commit()
     db.refresh(c)
+    try:
+        notify_admin_discord_new_signup(db, c, added_by_admin=True)
+    except Exception:
+        pass
     return {"id": c.id, "full_name": c.full_name, "phone": c.phone, "referral_code": c.referral_code}
 
 

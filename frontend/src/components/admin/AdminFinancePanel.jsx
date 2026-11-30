@@ -1479,7 +1479,9 @@ export function AdminFinancePanel({ subpage, onNotify, onRefreshBootstrap }) {
                   </td>
                   <td className="p-3.5 mono-num font-bold">{r.total_trips}</td>
                   <td className="p-3.5 mono-num">
-                    {r.is_topup_exempt ? (
+                    {topupPolicy.rider_topup_required === 'false' ? (
+                      <div className="font-bold text-slate-500">App Fee OFF (Free)</div>
+                    ) : r.is_topup_exempt ? (
                       <div className="inline-flex items-center px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800 border border-indigo-200 font-extrabold text-[10px]">
                         App Fee Exempt ✓
                       </div>
@@ -1506,17 +1508,19 @@ export function AdminFinancePanel({ subpage, onNotify, onRefreshBootstrap }) {
                     {r.is_over_limit && <div className="text-[10px] text-rose-600">OVER LIMIT!</div>}
                   </td>
                   <td className="p-3.5 space-y-1">
-                    <button
-                      type="button"
-                      onClick={() => handleToggleTopupExempt(r)}
-                      className={`block w-full px-2.5 py-1 rounded-lg font-extrabold border text-[11px] transition ${
-                        r.is_topup_exempt
-                          ? 'bg-indigo-600 text-white border-indigo-700 hover:bg-slate-700'
-                          : 'bg-indigo-50 text-indigo-800 border-indigo-200 hover:bg-indigo-100'
-                      }`}
-                    >
-                      {r.is_topup_exempt ? 'Exempt ✓ (Unwaive)' : 'Waive App Fee'}
-                    </button>
+                    {topupPolicy.rider_topup_required !== 'false' && (
+                      <button
+                        type="button"
+                        onClick={() => handleToggleTopupExempt(r)}
+                        className={`block w-full px-2.5 py-1 rounded-lg font-extrabold border text-[11px] transition ${
+                          r.is_topup_exempt
+                            ? 'bg-indigo-600 text-white border-indigo-700 hover:bg-slate-700'
+                            : 'bg-indigo-50 text-indigo-800 border-indigo-200 hover:bg-indigo-100'
+                        }`}
+                      >
+                        {r.is_topup_exempt ? 'Exempt ✓ (Unwaive)' : 'Waive App Fee'}
+                      </button>
+                    )}
                     {r.balance_due_to_admin > 0 && (
                       <button
                         onClick={() =>

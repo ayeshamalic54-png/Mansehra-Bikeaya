@@ -4,6 +4,7 @@ import {
   BarChart3,
   Bell,
   Bike,
+  Car,
   ChevronRight,
   ClipboardList,
   Coins,
@@ -22,6 +23,7 @@ import {
   ShieldCheck,
   Siren,
   Trash2,
+  UserPlus,
   Users,
   Volume2,
   VolumeX,
@@ -118,6 +120,7 @@ export function AdminDashboard({ onOpenDownloads }) {
   const [editingBooking, setEditingBooking] = useState(null);
   const [toast, setToast] = useState(null);
   const [liveBookingAlert, setLiveBookingAlert] = useState(null);
+  const [liveSignupAlert, setLiveSignupAlert] = useState(null);
   const [sosAlerts, setSosAlerts] = useState([]);
   const [sosModalOpen, setSosModalOpen] = useState(false);
   const [alertsEnabled, setAlertsEnabled] = useState(
@@ -127,6 +130,7 @@ export function AdminDashboard({ onOpenDownloads }) {
   const seenPendingIdsRef = useRef(null);
   const waitingVoiceIdsRef = useRef(new Set());
   const seenSosIdsRef = useRef(null);
+  const seenSignupIdsRef = useRef(null);
 
   useEffect(() => setupGlobalAudioUnlock(), []);
 
@@ -220,6 +224,40 @@ export function AdminDashboard({ onOpenDownloads }) {
           `${topSos.user_phone} · ${topSos.zone_name} · Police ${policeNumber} / Rescue ${rescueNumber}`,
           `admin-sos-${topSos.id}`
         );
+      }
+    }
+
+    const regList = ov?.recent_registrations || [];
+    if (seenSignupIdsRef.current === null) {
+      seenSignupIdsRef.current = new Set(regList.map((u) => u.id));
+    } else {
+      const freshUsers = regList.filter((u) => !seenSignupIdsRef.current.has(u.id));
+      if (freshUsers.length > 0) {
+        freshUsers.forEach((u) => seenSignupIdsRef.current.add(u.id));
+        const topNew = freshUsers[0];
+        setLiveSignupAlert(topNew);
+        const isCap = topNew.role === 'rider';
+        const isCar = isCap && topNew.vehicle_type === 'car';
+        const roleLabel = isCar ? 'New AC Car Captain' : isCap ? 'New Bike Captain' : 'New Customer';
+        playRideAlertChime('admin');
+        const urduVoice = isCar
+          ? `السلام علیکم! نیا اے سی کار کیپٹن ${topNew.full_name} رجسٹر ہو گیا ہے، براہ کرم چیک کریں۔`
+          : isCap
+          ? `السلام علیکم! نیا بائیک کیپٹن ${topNew.full_name} رجسٹر ہو گیا ہے، براہ کرم چیک کریں۔`
+          : `السلام علیکم! نیا کسٹمر ${topNew.full_name} سفر گو میں شامل ہو گیا ہے۔`;
+        speakRideVoiceAlert(urduVoice, {
+          role: 'admin',
+          delayMs: 550,
+          fallbackText: `${roleLabel} ${topNew.full_name} (${topNew.phone}) joined SafarGo!`,
+        });
+        showBrowserRideNotification(
+          `${roleLabel} Joined SafarGo`,
+          `${topNew.full_name} (${topNew.phone})${
+            isCap ? ` · ${topNew.bike_model || ''} (${topNew.bike_plate || ''})` : ''
+          }`,
+          `admin-signup-${topNew.id}`
+        );
+        notify(`${roleLabel}: ${topNew.full_name} (${topNew.phone}) joined!`);
       }
     }
   };
@@ -557,6 +595,11 @@ export function AdminDashboard({ onOpenDownloads }) {
                             {kpis.pending_dispatch_count}
                           </span>
                         )}
+                        {item.id === 'riders' && (kpis.pending_verification_count || 0) > 0 && (
+                          <span className="px-1.5 py-0.5 rounded-full bg-amber-400 text-slate-950 font-extrabold text-[10px] mono-num">
+                            {kpis.pending_verification_count}
+                          </span>
+                        )}
                         {item.id === 'settlements' &&
                           (kpis.pending_topup_count || 0) + (kpis.pending_settlement_count || 0) > 0 && (
                             <span className="px-1.5 py-0.5 rounded-full bg-amber-400 text-slate-950 font-extrabold text-[10px] mono-num">
@@ -870,6 +913,72 @@ export function AdminDashboard({ onOpenDownloads }) {
             </div>
           )}
 
+          {liveSignupAlert && (() => {
+            const isCap = liveSignupAlert.role === 'rider';
+            const isCar = isCap && liveSignupAlert.vehicle_type === 'car';
+            const cardCls = isCar
+              ? 'from-sky-600 via-blue-700 to-indigo-800 border-sky-300/60'
+              : isCap
+              ? 'from-emerald-600 via-teal-700 to-cyan-800 border-emerald-300/60'
+              : 'from-violet-600 via-purple-700 to-fuchsia-700 border-fuchsia-300/60';
+            const badgeText = isCar
+              ? 'NEW AC CAR CAPTAIN REGISTERED'
+              : isCap
+              ? 'NEW BIKE CAPTAIN REGISTERED'
+              : 'NEW CUSTOMER JOINED SAFARGO';
+            return (
+              <div className={`p-4 rounded-2xl bg-gradient-to-r ${cardCls} text-white shadow-lg border-2 flex flex-wrap items-center justify-between gap-3`}>
+                <div className="space-y-1 text-xs">
+                  <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-300 text-slate-950 text-[10px] font-extrabold">
+                    {isCar ? <Car className="w-3 h-3" /> : isCap ? <Bike className="w-3 h-3" /> : <UserPlus className="w-3 h-3" />}
+                    {badgeText}
+                  </div>
+                  <div className="text-sm font-extrabold">
+                    {liveSignupAlert.full_name} <span className="mono-num text-white/90 font-bold">({liveSignupAlert.phone})</span>
+                  </div>
+                  <div className="text-white/90">
+                    {isCap ? (
+                      <>
+                        {liveSignupAlert.bike_model || (isCar ? 'AC Car' : 'Bike')} ·{' '}
+                        <strong className="mono-num">{liveSignupAlert.bike_plate || '—'}</strong> · Hub:{' '}
+                        <strong>{liveSignupAlert.zone_name || 'Mansehra'}</strong> · Docs:{' '}
+                        <strong>{liveSignupAlert.docs_count || 0}/4</strong>
+                      </>
+                    ) : (
+                      <>
+                        Passenger account ready to book rides{liveSignupAlert.email ? ` · ${liveSignupAlert.email}` : ''}
+                      </>
+                    )}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSubpage(isCap ? 'riders' : 'customers');
+                      if (isCap) {
+                        loadRiders({ includePhotos: false, includeTrips: false });
+                      } else {
+                        loadCustomers();
+                      }
+                      setLiveSignupAlert(null);
+                    }}
+                    className="px-3.5 py-2 rounded-xl bg-white text-slate-950 hover:bg-amber-200 font-extrabold text-xs"
+                  >
+                    {isCap ? 'Verify / View Captain →' : 'View in Customers →'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setLiveSignupAlert(null)}
+                    className="px-2.5 py-2 rounded-xl bg-black/25 text-white/90 text-xs font-bold"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
+
           {toast && (
             <div
               className={`p-3.5 rounded-2xl border text-xs font-bold flex items-center justify-between ${
@@ -1138,6 +1247,72 @@ export function AdminDashboard({ onOpenDownloads }) {
                   heightClass="h-64 sm:h-72"
                   fitSignature={`overview-${liveMap.captains.length}-${liveMap.active_bookings.length}-${overview?.active_sos_alerts?.length || 0}`}
                 />
+              </div>
+
+              <div className="bg-white border border-slate-200/80 rounded-2xl overflow-hidden text-xs">
+                <div className="p-4 border-b border-slate-200/80 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="font-extrabold text-sm text-slate-900">
+                      Recent New Customers, Bike &amp; AC Car Captains
+                    </span>
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      Today joined: <strong className="text-violet-700">{kpis.today_new_customers || 0} Customer(s)</strong> ·{' '}
+                      <strong className="text-[#008741]">{kpis.today_new_captains || 0} Captain(s)</strong>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button onClick={() => setSubpage('customers')} className="font-bold text-violet-700 underline">
+                      Customers →
+                    </button>
+                    <button onClick={() => setSubpage('riders')} className="font-bold text-[#009E4D] underline">
+                      Fleet Captains →
+                    </button>
+                  </div>
+                </div>
+                <div className="p-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                  {(overview.recent_registrations || []).slice(0, 6).map((u) => {
+                    const isCap = u.role === 'rider';
+                    const isCar = isCap && u.vehicle_type === 'car';
+                    const badgeCls = isCar
+                      ? 'bg-sky-100 text-sky-800 border-sky-300'
+                      : isCap
+                      ? 'bg-emerald-100 text-[#008741] border-emerald-300'
+                      : 'bg-violet-100 text-violet-800 border-violet-300';
+                    const label = isCar ? 'CAR CAPTAIN' : isCap ? 'BIKE CAPTAIN' : 'CUSTOMER';
+                    return (
+                      <div
+                        key={`reg-${u.id}`}
+                        onClick={() => setSubpage(isCap ? 'riders' : 'customers')}
+                        className="p-3 rounded-xl border border-slate-200/80 bg-slate-50/70 hover:bg-white hover:border-emerald-300 transition cursor-pointer flex items-start justify-between gap-2"
+                      >
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className={`px-2 py-0.5 rounded-full border text-[10px] font-extrabold ${badgeCls}`}>
+                              {label}
+                            </span>
+                            {isCap && (
+                              <span
+                                className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold ${
+                                  u.is_verified ? 'bg-emerald-50 text-[#008741]' : 'bg-amber-100 text-amber-800'
+                                }`}
+                              >
+                                {u.is_verified ? 'Verified ✓' : `Pending (${u.docs_count || 0}/4 docs)`}
+                              </span>
+                            )}
+                          </div>
+                          <div className="font-extrabold text-slate-900 truncate">{u.full_name}</div>
+                          <div className="text-[11px] text-slate-500 mono-num truncate">
+                            {u.phone}
+                            {isCap && u.bike_plate ? ` · ${u.bike_model || ''} (${u.bike_plate})` : ''}
+                          </div>
+                        </div>
+                        <span className="text-[10px] text-slate-400 mono-num shrink-0">
+                          {new Date(u.created_at).toLocaleDateString()}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
 
               <div className="bg-white border border-slate-200/80 rounded-2xl overflow-hidden text-xs">
@@ -1699,7 +1874,7 @@ export function AdminDashboard({ onOpenDownloads }) {
           )}
 
           {/* 7. REPORTS */}
-          {subpage === 'reports' && <AdminReportsPanel onNotify={notify} />}
+          {subpage === 'reports' && <AdminReportsPanel onNotify={notify} settings={bootstrap?.settings || {}} />}
 
           {/* 8, 9, 10. RELEASES, TICKETS, ZONES/PROMOS, DB BACKUPS, PASSWORDS & SETTINGS */}
           {(subpage === 'releases' || subpage === 'tickets' || subpage === 'zones' || subpage === 'backups' || subpage === 'settings') && (

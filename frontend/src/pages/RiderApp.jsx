@@ -125,7 +125,7 @@ export function RiderApp({ onOpenDownloads }) {
   const topupPerRideFee = Number((topupPackageFee / topupRidesCount).toFixed(2));
   const remainingPaidRides = Number(ledgerData?.summary?.remaining_paid_rides ?? rp?.remaining_paid_rides ?? 0);
   const topupWalletBalance = Number(ledgerData?.summary?.topup_wallet_balance ?? rp?.topup_wallet_balance ?? 0);
-  const isTopupExempt = Boolean(ledgerData?.summary?.is_topup_exempt ?? rp?.is_topup_exempt);
+  const isTopupExempt = topupRequired && Boolean(ledgerData?.summary?.is_topup_exempt ?? rp?.is_topup_exempt);
   const topupRequests = ledgerData?.topup_requests || [];
   const pendingTopupRequests = topupRequests.filter((t) => t.status === 'pending');
   const needsTopup = topupRequired && !isTopupExempt && remainingPaidRides <= 0;
@@ -533,7 +533,7 @@ export function RiderApp({ onOpenDownloads }) {
     );
 
   const renderTopupPackageCard = ({ compact = false } = {}) => {
-    if (!topupRequired && !isTopupExempt && topupRequests.length === 0 && remainingPaidRides <= 0 && appFeeEntries.length === 0) {
+    if (!topupRequired) {
       return null;
     }
     const reqAmount = Math.max(1, Number(topupForm.amount || topupPackageFee));
@@ -2063,11 +2063,15 @@ export function RiderApp({ onOpenDownloads }) {
               )}
             </div>
 
-            <ReferralCard
-              data={referralData}
-              onReload={() => loadAll(includeOtherVehicles, true)}
-              role="rider"
-            />
+            {bootstrap?.settings?.referral_program_enabled !== 'false' &&
+              bootstrap?.settings?.referral_captain_enabled !== 'false' && (
+                <ReferralCard
+                  data={referralData}
+                  onReload={() => loadAll(includeOtherVehicles, true)}
+                  role="rider"
+                  settings={bootstrap?.settings}
+                />
+              )}
           </div>
         )}
 

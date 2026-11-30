@@ -36,7 +36,8 @@ function formatPkrSigned(value) {
   return `Rs. ${num.toFixed(2).replace(/\.00$/, '')}`;
 }
 
-export function AdminReportsPanel({ onNotify }) {
+export function AdminReportsPanel({ onNotify, settings = {} }) {
+  const topupRequired = String(settings?.rider_topup_required ?? 'true').toLowerCase() !== 'false';
   const pktToday = getPktDateStr(0);
   const pktThirtyDaysAgo = getPktDateStr(-30);
 
@@ -661,7 +662,7 @@ export function AdminReportsPanel({ onNotify }) {
                             <Bike className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
                           )}
                           <span>{r.rider_name}</span>
-                          {r.is_topup_exempt && (
+                          {topupRequired && r.is_topup_exempt && (
                             <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[9px] font-extrabold">
                               FEE WAIVED
                             </span>
@@ -760,7 +761,7 @@ export function AdminReportsPanel({ onNotify }) {
               <div className="text-slate-600 mt-0.5 mono-num">
                 Phone: {selectedRider.phone || '—'} · Remaining Prepaid Rides:{' '}
                 <strong>{selectedRider.remaining_paid_rides}</strong>
-                {selectedRider.is_topup_exempt ? ' · App Fee Exempt (Waived)' : ''}
+                {topupRequired && selectedRider.is_topup_exempt ? ' · App Fee Exempt (Waived)' : ''}
               </div>
             </div>
             <button

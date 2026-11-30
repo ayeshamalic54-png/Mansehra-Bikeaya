@@ -164,6 +164,19 @@ def register(payload: RegisterRequest, db: Session = Depends(get_db)):
     db.commit()
     db.refresh(user)
 
+    try:
+        from app.services.discord_notify import notify_admin_discord_new_signup
+
+        notify_admin_discord_new_signup(
+            db,
+            user,
+            rider_profile=user.rider_profile,
+            added_by_admin=False,
+            referral_code_used=payload.referral_code.strip().upper() if payload.referral_code else None,
+        )
+    except Exception:
+        pass
+
     token = create_access_token(user)
     return {"access_token": token, "token_type": "bearer", "user": serialize_user(user)}
 

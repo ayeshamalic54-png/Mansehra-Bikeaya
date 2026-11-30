@@ -2988,6 +2988,169 @@ def test_cancellation_fee_and_enroute_stop_timer_toggles(client):
         client.delete(f"/api/admin/customers/{cust_id}", headers=_auth_header(admin_token))
 
 
+def test_colorful_signup_notifications_and_referral_off_hiding(client, monkeypatch):
+    from app.routers import admin_router
+    from app.services import discord_notify
+
+    admin_token = client.post(
+        "/api/auth/login",
+        json={"phone_or_email": "03139620729", "password": "superadmin99"},
+    ).json()["access_token"]
+
+    signup_calls = []
+    orig_notify = discord_notify.notify_admin_discord_new_signup
+
+    def spy_notify(db, user, rider_profile=None, added_by_admin=False, referral_code_used=None):
+        snap = discord_notify._snapshot_user_signup(
+            user,
+            rider_profile=rider_profile,
+            added_by_admin=added_by_admin,
+            referral_code_used=referral_code_used,
+        )
+        payload = discord_notify.build_discord_signup_payload(snap)
+        signup_calls.append({"snap": snap, "payload": payload})
+        return orig_notify(
+            db,
+            user,
+            rider_profile=rider_profile,
+            added_by_admin=added_by_admin,
+            referral_code_used=referral_code_used,
+        )
+
+    monkeypatch.setattr(discord_notify, "notify_admin_discord_new_signup", spy_notify)
+    monkeypatch.setattr(admin_router, "notify_admin_discord_new_signup", spy_notify)
+
+    created_cust_ids = []
+    created_rider_ids = []
+    try:
+        # 1. Self-register Customer, Bike Captain, and AC Car Captain
+        c_res = client.post(
+            "/api/auth/register",
+            json={
+                "full_name": "Signup Alert Customer",
+                "phone": "03441112233",
+                "email": "signup.cust@safargo.pk",
+                "password": "custpass99",
+                "role": "customer",
+            },
+        )
+        assert c_res.status_code == 201, c_res.text
+        c_tok = c_res.json()["access_token"]
+        created_cust_ids.append(c_res.json()["user"]["id"])
+
+        b_res = client.post(
+            "/api/auth/register",
+            json={
+                "full_name": "Signup Alert Bike Capt",
+                "phone": "03441112244",
+                "password": "riderpass99",
+                "role": "rider",
+                "vehicle_type": "bike",
+                "bike_model": "Honda CG-125",
+                "bike_plate": "MNS-9911",
+                "zone_name": "Mansehra — Punjab Chowk",
+            },
+        )
+        assert b_res.status_code == 201, b_res.text
+        b_tok = b_res.json()["access_token"]
+        created_rider_ids.append(b_res.json()["user"]["id"])
+
+        car_res = client.post(
+            "/api/auth/register",
+            json={
+                "full_name": "Signup Alert Car Capt",
+                "phone": "03441112255",
+                "password": "riderpass99",
+                "role": "rider",
+                "vehicle_type": "car",
+                "bike_model": "Toyota Corolla",
+                "bike_plate": "MNS-8822",
+                "zone_name": "Mansehra — Kashmir Road",
+            },
+        )
+        assert car_res.status_code == 201, car_res.text
+        created_rider_ids.append(car_res.json()["user"]["id"])
+
+        # Verify colorful Discord embeds prepared for all 3 distinct account categories
+        assert len(signup_calls) == 3
+        cust_embed = signup_calls[0]["payload"]["embeds"][0]
+        bike_embed = signup_calls[1]["payload"]["embeds"][0]
+        car_embed = signup_calls[2]["payload"]["embeds"][0]
+        assert cust_embed["color"] == 0x8B5CF6
+        assert "CUSTOMER" in cust_embed["title"]
+        assert bike_embed["color"] == 0x10B981
+        assert "BIKE CAPTAIN" in bike_embed["title"]
+        assert car_embed["color"] == 0x0EA5E9
+        assert "CAR CAPTAIN" in car_embed["title"]
+        assert car_embed["thumbnail"]["url"].endswith("/icon-192.png")
+        assert car_embed["author"]["icon_url"].endswith("/icon-192.png")
+
+        # Admin Overview exposes recent_registrations + today counters for Admin panel notification
+        ov = client.get("/api/admin/overview", headers=_auth_header(admin_token)).json()
+        assert ov["kpis"]["today_new_customers"] >= 1
+        assert ov["kpis"]["today_new_captains"] >= 2
+        recent_phones = {r["phone"]: r for r in ov["recent_registrations"]}
+        assert recent_phones["03441112233"]["role"] == "customer"
+        assert recent_phones["03441112244"]["vehicle_type"] == "bike"
+        assert recent_phones["03441112255"]["vehicle_type"] == "car"
+
+        # Admin adding a Customer also triggers added_by_admin signup alert
+        adm_cust = client.post(
+            "/api/admin/customers",
+            headers=_auth_header(admin_token),
+            json={"full_name": "Admin Added Customer", "phone": "03441112266", "password": "pass1234"},
+        )
+        assert adm_cust.status_code == 201
+        created_cust_ids.append(adm_cust.json()["id"])
+        assert len(signup_calls) == 4
+        assert signup_calls[3]["snap"]["added_by_admin"] is True
+
+        # 2. Turning Referral Program OFF hides referral codes & data from /api/referrals/my
+        assert (
+            client.put(
+                "/api/admin/settings/referral_program_enabled",
+                headers=_auth_header(admin_token),
+                json={"value": "false"},
+            ).status_code
+            == 200
+        )
+        c_ref_off = client.get("/api/referrals/my", headers=_auth_header(c_tok)).json()
+        b_ref_off = client.get("/api/referrals/my", headers=_auth_header(b_tok)).json()
+        assert c_ref_off["enabled"] is False
+        assert c_ref_off["referral_code"] is None
+        assert b_ref_off["enabled"] is False
+        assert b_ref_off["referral_code"] is None
+
+        # Turning Master ON + Captain Track OFF keeps Customer visible & Captain hidden
+        client.put(
+            "/api/admin/settings/referral_program_enabled",
+            headers=_auth_header(admin_token),
+            json={"value": "true"},
+        )
+        client.put(
+            "/api/admin/settings/referral_captain_enabled",
+            headers=_auth_header(admin_token),
+            json={"value": "false"},
+        )
+        c_ref_on = client.get("/api/referrals/my", headers=_auth_header(c_tok)).json()
+        b_ref_track_off = client.get("/api/referrals/my", headers=_auth_header(b_tok)).json()
+        assert c_ref_on["enabled"] is True
+        assert c_ref_on["referral_code"].startswith("SG")
+        assert b_ref_track_off["enabled"] is False
+        assert b_ref_track_off["referral_code"] is None
+    finally:
+        for k, v in (
+            ("referral_program_enabled", "true"),
+            ("referral_customer_enabled", "true"),
+            ("referral_captain_enabled", "true"),
+        ):
+            client.put(f"/api/admin/settings/{k}", headers=_auth_header(admin_token), json={"value": v})
+        for rid in created_rider_ids:
+            client.delete(f"/api/admin/riders/{rid}", headers=_auth_header(admin_token))
+        for cid in created_cust_ids:
+            client.delete(f"/api/admin/customers/{cid}", headers=_auth_header(admin_token))
+
+
 
 
 

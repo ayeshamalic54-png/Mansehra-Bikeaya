@@ -40,16 +40,24 @@ def get_my_referrals(
         sum(float(r.reward_amount or 0.0) for r in sent_rows if r.status == "rewarded" and r.reward_type == "discount_credit"),
         2,
     )
+    track_active = (
+        policy["captain_active"]
+        if current_user.role == "rider"
+        else (policy["customer_active"] if current_user.role == "customer" else policy["program_enabled"])
+    )
     return {
-        "referral_code": code,
-        "referral_discount_balance": round(float(getattr(current_user, "referral_discount_balance", 0.0) or 0.0), 2),
+        "enabled": track_active,
+        "referral_code": code if track_active else None,
+        "referral_discount_balance": round(float(getattr(current_user, "referral_discount_balance", 0.0) or 0.0), 2)
+        if track_active
+        else 0.0,
         "policy": policy,
         "stats": {
-            "total_referred": len(sent_rows),
-            "rewarded_count": rewarded_count,
-            "pending_count": pending_count,
-            "total_rides_earned": total_rides_earned,
-            "total_credit_earned": total_credit_earned,
+            "total_referred": len(sent_rows) if track_active else 0,
+            "rewarded_count": rewarded_count if track_active else 0,
+            "pending_count": pending_count if track_active else 0,
+            "total_rides_earned": total_rides_earned if track_active else 0,
+            "total_credit_earned": total_credit_earned if track_active else 0.0,
         },
         "invited_by": (
             {
@@ -61,7 +69,7 @@ def get_my_referrals(
                 if invited_by_rec.track == "customer" and invited_by_rec.status == "pending" and policy["customer_active"]
                 else 0.0,
             }
-            if invited_by_rec
+            if (invited_by_rec and track_active)
             else None
         ),
         "referrals": [
@@ -79,7 +87,9 @@ def get_my_referrals(
                 "rewarded_at": r.rewarded_at,
             }
             for r in sent_rows
-        ],
+        ]
+        if track_active
+        else [],
     }
 
 

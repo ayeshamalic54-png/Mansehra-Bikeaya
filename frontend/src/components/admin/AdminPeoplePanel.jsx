@@ -17,6 +17,7 @@ export function AdminPeoplePanel({
   onNotify,
   settings = {},
 }) {
+  const topupRequired = String(settings?.rider_topup_required ?? 'true').toLowerCase() !== 'false';
   // Password & Verification Docs Review Modals
   const [pwTarget, setPwTarget] = useState(null); // { id, name, role }
   const [newPassword, setNewPassword] = useState('');
@@ -798,16 +799,18 @@ export function AdminPeoplePanel({
                       />
                       Account Active (Uncheck to Suspend)
                     </label>
-                    <label className="inline-flex items-center gap-1.5 text-xs font-bold text-indigo-800 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={Boolean(editRiderForm.is_topup_exempt)}
-                        onChange={(e) =>
-                          setEditRiderForm({ ...editRiderForm, is_topup_exempt: e.target.checked })
-                        }
-                      />
-                      App Fee Exempt (Waive Top-Up for this Captain)
-                    </label>
+                    {topupRequired && (
+                      <label className="inline-flex items-center gap-1.5 text-xs font-bold text-indigo-800 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(editRiderForm.is_topup_exempt)}
+                          onChange={(e) =>
+                            setEditRiderForm({ ...editRiderForm, is_topup_exempt: e.target.checked })
+                          }
+                        />
+                        App Fee Exempt (Waive Top-Up for this Captain)
+                      </label>
+                    )}
                     <label className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-800 cursor-pointer">
                       <input
                         type="checkbox"
@@ -1003,14 +1006,16 @@ export function AdminPeoplePanel({
               )}
             </div>
             <div className="flex flex-wrap items-center gap-4">
-              <label className="inline-flex items-center gap-1.5 text-xs font-bold text-indigo-800 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={Boolean(riderForm.is_topup_exempt)}
-                  onChange={(e) => setRiderForm({ ...riderForm, is_topup_exempt: e.target.checked })}
-                />
-                Exempt from Pre-Paid App Access Fee (Waived)
-              </label>
+              {topupRequired && (
+                <label className="inline-flex items-center gap-1.5 text-xs font-bold text-indigo-800 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(riderForm.is_topup_exempt)}
+                    onChange={(e) => setRiderForm({ ...riderForm, is_topup_exempt: e.target.checked })}
+                  />
+                  Exempt from Pre-Paid App Access Fee (Waived)
+                </label>
+              )}
               <button type="submit" className="px-5 py-2.5 rounded-xl bg-[#009E4D] text-white font-bold">
                 Save New Captain
               </button>
@@ -1100,7 +1105,7 @@ export function AdminPeoplePanel({
                         <span className={`px-2 py-0.5 rounded-full font-bold ${r.is_active ? 'bg-sky-50 text-sky-700' : 'bg-rose-50 text-rose-600'}`}>
                           {r.is_active ? 'Active' : 'Suspended'}
                         </span>
-                        {r.is_topup_exempt && (
+                        {topupRequired && r.is_topup_exempt && (
                           <span className="px-2 py-0.5 rounded-full font-extrabold bg-indigo-100 text-indigo-800 border border-indigo-200">
                             App Fee Exempt ✓
                           </span>
@@ -1133,9 +1138,13 @@ export function AdminPeoplePanel({
                       )}
                     </td>
                     <td className="p-3.5 mono-num">
-                      <div className={`font-extrabold ${(r.remaining_paid_rides || 0) > 0 ? 'text-[#008741]' : 'text-rose-600'}`}>
-                        {r.remaining_paid_rides ?? 0} Rides · Rs. {Number(r.topup_wallet_balance || 0).toFixed(0)}
-                      </div>
+                      {topupRequired ? (
+                        <div className={`font-extrabold ${(r.remaining_paid_rides || 0) > 0 ? 'text-[#008741]' : 'text-rose-600'}`}>
+                          {r.remaining_paid_rides ?? 0} Rides · Rs. {Number(r.topup_wallet_balance || 0).toFixed(0)}
+                        </div>
+                      ) : (
+                        <div className="font-bold text-slate-500">App Fee OFF (Free)</div>
+                      )}
                       <div className="font-bold text-amber-600">Due: Rs. {r.balance_due_to_admin}</div>
                       <div className="text-[11px] text-slate-500">Cap: Rs. {r.credit_limit}</div>
                     </td>
@@ -1174,34 +1183,36 @@ export function AdminPeoplePanel({
                       >
                         {r.is_active ? 'Suspend' : 'Activate'}
                       </button>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          try {
-                            const nextVal = !r.is_topup_exempt;
-                            await apiRequest(`/api/admin/riders/${r.id}`, {
-                              method: 'PATCH',
-                              body: { is_topup_exempt: nextVal },
-                            });
-                            onNotify(
-                              nextVal
-                                ? `${r.full_name} App Access Fee waived (Exempt ✓).`
-                                : `${r.full_name} App Access Fee waiver removed.`
-                            );
-                            onReloadRiders();
-                          } catch (err) {
-                            onNotify(err.message, true);
-                          }
-                        }}
-                        className={`px-2 py-1 rounded-lg border font-bold ${
-                          r.is_topup_exempt
-                            ? 'bg-indigo-600 text-white border-indigo-700'
-                            : 'bg-indigo-50 text-indigo-800 border-indigo-200 hover:bg-indigo-100'
-                        }`}
-                        title="Toggle Pre-Paid App Access Fee exemption for this Captain"
-                      >
-                        {r.is_topup_exempt ? 'Exempt ✓' : 'Waive Fee'}
-                      </button>
+                      {topupRequired && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              const nextVal = !r.is_topup_exempt;
+                              await apiRequest(`/api/admin/riders/${r.id}`, {
+                                method: 'PATCH',
+                                body: { is_topup_exempt: nextVal },
+                              });
+                              onNotify(
+                                nextVal
+                                  ? `${r.full_name} App Access Fee waived (Exempt ✓).`
+                                  : `${r.full_name} App Access Fee waiver removed.`
+                              );
+                              onReloadRiders();
+                            } catch (err) {
+                              onNotify(err.message, true);
+                            }
+                          }}
+                          className={`px-2 py-1 rounded-lg border font-bold ${
+                            r.is_topup_exempt
+                              ? 'bg-indigo-600 text-white border-indigo-700'
+                              : 'bg-indigo-50 text-indigo-800 border-indigo-200 hover:bg-indigo-100'
+                          }`}
+                          title="Toggle Pre-Paid App Access Fee exemption for this Captain"
+                        >
+                          {r.is_topup_exempt ? 'Exempt ✓' : 'Waive Fee'}
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => openEditRiderModal(r)}

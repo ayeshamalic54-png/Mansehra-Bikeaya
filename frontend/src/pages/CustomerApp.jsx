@@ -335,7 +335,10 @@ export function CustomerApp({ onOpenDownloads }) {
           payment_method: paymentMethod,
           payment_reference: paymentMethod !== 'cash' ? (paymentReference.trim() || null) : null,
           promo_code: promoCode.trim() || null,
-          use_referral_credit: Boolean(useReferralCredit),
+          use_referral_credit:
+            bootstrap?.settings?.referral_program_enabled !== 'false' &&
+            bootstrap?.settings?.referral_customer_enabled !== 'false' &&
+            Boolean(useReferralCredit),
           receiver_name: serviceType === 'parcel' ? receiverName || null : null,
           receiver_phone: serviceType === 'parcel' ? receiverPhone || null : null,
           cod_amount: serviceType === 'parcel' ? Number(codAmount || 0) : 0,
@@ -1020,6 +1023,8 @@ export function CustomerApp({ onOpenDownloads }) {
               </div>
 
               {!promoCode.trim() &&
+                bootstrap?.settings?.referral_program_enabled !== 'false' &&
+                bootstrap?.settings?.referral_customer_enabled !== 'false' &&
                 referralData?.policy?.customer_active &&
                 (Number(referralData?.invited_by?.friend_discount_available || 0) > 0 ||
                   Number(referralData?.referral_discount_balance || 0) > 0) && (
@@ -1090,6 +1095,8 @@ export function CustomerApp({ onOpenDownloads }) {
                     Rs. {activeOfferFare}
                   </div>
                   {!promoCode.trim() &&
+                    bootstrap?.settings?.referral_program_enabled !== 'false' &&
+                    bootstrap?.settings?.referral_customer_enabled !== 'false' &&
                     referralData?.policy?.customer_active &&
                     Number(activeOfferFare) >= Number(referralData?.policy?.min_fare || 0) &&
                     (() => {
@@ -1718,7 +1725,15 @@ export function CustomerApp({ onOpenDownloads }) {
 
             <SafarGoPayBox settings={bootstrap.settings} selectedChannel="easypaisa" />
 
-            <ReferralCard data={referralData} onReload={loadReferrals} role="customer" />
+            {bootstrap?.settings?.referral_program_enabled !== 'false' &&
+              bootstrap?.settings?.referral_customer_enabled !== 'false' && (
+                <ReferralCard
+                  data={referralData}
+                  onReload={loadReferrals}
+                  role="customer"
+                  settings={bootstrap?.settings}
+                />
+              )}
 
             <div className="bg-white border border-slate-200/80 rounded-2xl divide-y divide-slate-100">
               {completedRides.length === 0 ? (
