@@ -1425,6 +1425,11 @@ export function AdminOperationsPanel({ subpage, onNotify, onRefreshBootstrap }) 
                 'rider_topup_rides_count',
                 'rider_topup_package_fee',
                 'rider_topup_car_package_fee',
+                'cancellation_fee_enabled',
+                'cancellation_fee_amount',
+                'stop_wait_timer_enabled',
+                'stop_wait_free_minutes',
+                'stop_wait_charge_per_min',
               ];
               await Promise.all(
                 fields.map((key) =>
@@ -1464,6 +1469,27 @@ export function AdminOperationsPanel({ subpage, onNotify, onRefreshBootstrap }) 
             { key: 'rider_topup_rides_count', label: 'Top-Up Rides Count', placeholder: '10' },
             { key: 'rider_topup_package_fee', label: 'Top-Up Package Fee (Rs.)', placeholder: '100' },
             { key: 'rider_topup_car_package_fee', label: 'Car Top-Up Fee (opt. Rs.)', placeholder: 'Blank = Same as Bike (100)' },
+            {
+              key: 'cancellation_fee_enabled',
+              label: 'Arrival Cancellation Fee',
+              type: 'select',
+              options: [
+                { value: 'true', label: 'ON — Charge Penalty If Cancelled After Arrival' },
+                { value: 'false', label: 'OFF — No Cancellation Fee' },
+              ],
+            },
+            { key: 'cancellation_fee_amount', label: 'Cancellation Fee (Rs.)', placeholder: '40' },
+            {
+              key: 'stop_wait_timer_enabled',
+              label: 'En-Route Stop Timer',
+              type: 'select',
+              options: [
+                { value: 'true', label: 'ON — Rider Can Start En-Route Stop Clock' },
+                { value: 'false', label: 'OFF — Stop Timer Disabled' },
+              ],
+            },
+            { key: 'stop_wait_free_minutes', label: 'Free Stop Grace (min)', placeholder: '2' },
+            { key: 'stop_wait_charge_per_min', label: 'Stop Rate / min (Rs.)', placeholder: '10' },
           ].map((f) => (
             <div key={f.key} className="flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-2">
               <label className="sm:w-44 font-semibold text-slate-700 shrink-0">{f.label}</label>

@@ -44,7 +44,7 @@ import {
 } from '../utils/rideAlerts';
 
 export function CustomerApp({ onOpenDownloads }) {
-  const { user, bootstrap, logout } = useAuth();
+  const { user, bootstrap, refreshMe, logout } = useAuth();
   const [tab, setTab] = useState('book'); // book | rides | payments | support
   const [rideFilter, setRideFilter] = useState('active'); // active | completed | cancelled
 
@@ -94,6 +94,7 @@ export function CustomerApp({ onOpenDownloads }) {
   const [statusMsg, setStatusMsg] = useState('');
   const [errMsg, setErrMsg] = useState('');
   const [busy, setBusy] = useState(false);
+  const [stopClockNow, setStopClockNow] = useState(() => Date.now());
 
   // Rating modal inline state
   const [ratingTargetId, setRatingTargetId] = useState(null);
@@ -355,7 +356,7 @@ export function CustomerApp({ onOpenDownloads }) {
       setPromoCode('');
       setCustomerNotes('');
       setOfferFareInput('');
-      await Promise.all([loadBookings(), loadReferrals()]);
+      await Promise.all([loadBookings(), loadReferrals(), refreshMe()]);
       setTab('rides');
       setRideFilter('active');
     } catch (err) {
@@ -423,12 +424,35 @@ export function CustomerApp({ onOpenDownloads }) {
     }
   };
 
-  const handleCancel = async (bookingId) => {
+  const handleCancel = async (bookingObj) => {
+    const bookingId = typeof bookingObj === 'object' ? bookingObj.id : bookingObj;
+    const cancelFeeOn =
+      String(bootstrap?.settings?.cancellation_fee_enabled ?? 'true').toLowerCase() !== 'false';
+    const cancelFeeAmt = Number(bootstrap?.settings?.cancellation_fee_amount ?? 40);
+    if (
+      typeof bookingObj === 'object' &&
+      bookingObj.status === 'arrived' &&
+      cancelFeeOn &&
+      cancelFeeAmt > 0
+    ) {
+      if (
+        !window.confirm(
+          `Captain is already at your Pickup point! Cancelling now adds a Rs. ${cancelFeeAmt} Cancellation Fee to your next SafarGo ride. Cancel anyway?`
+        )
+      ) {
+        return;
+      }
+    }
     try {
-      await apiRequest(`/api/bookings/${bookingId}/cancel?reason=Cancelled+by+customer`, {
+      const res = await apiRequest(`/api/bookings/${bookingId}/cancel?reason=Cancelled+by+customer`, {
         method: 'POST',
       });
-      await loadBookings();
+      if (Number(res?.cancellation_fee || 0) > 0) {
+        setStatusMsg(
+          `Booking ${res.booking_code} cancelled. Arrival cancellation fee of Rs. ${res.cancellation_fee} added to your next ride.`
+        );
+      }
+      await Promise.all([loadBookings(), refreshMe()]);
     } catch (err) {
       setErrMsg(err.message);
     }
@@ -544,6 +568,22 @@ export function CustomerApp({ onOpenDownloads }) {
   const suggestedFare = estimate?.estimated_fare ?? fallbackFare;
   const minOfferFloor = Math.max(50, Math.round(suggestedFare * 0.5));
   const activeOfferFare = offerFareInput !== '' ? Number(offerFareInput) : suggestedFare;
+  const cancelFeeEnabled =
+    String(bootstrap?.settings?.cancellation_fee_enabled ?? 'true').toLowerCase() !== 'false';
+  const cancelFeeAmount = Number(bootstrap?.settings?.cancellation_fee_amount ?? 40);
+  const stopTimerEnabled =
+    String(bootstrap?.settings?.stop_wait_timer_enabled ?? 'true').toLowerCase() !== 'false';
+  const stopFreeMin = Number(bootstrap?.settings?.stop_wait_free_minutes ?? 2);
+  const stopRatePerMin = Number(bootstrap?.settings?.stop_wait_charge_per_min ?? 10);
+  const pendingCancelDue = Number(user?.pending_cancellation_fee || 0);
+  const hasRunningStopTimer = bookings.some(
+    (b) => b.status === 'in_progress' && Boolean(b.stop_timer_started_at)
+  );
+  useEffect(() => {
+    if (!hasRunningStopTimer) return undefined;
+    const id = setInterval(() => setStopClockNow(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, [hasRunningStopTimer]);
   const topIncomingOffers = bookings
     .filter((b) => b.status === 'pending' && !b.rider_id)
     .flatMap((b) =>
@@ -1078,6 +1118,21 @@ export function CustomerApp({ onOpenDownloads }) {
                     Wait Policy: First {estimate?.wait_free_minutes ?? activeRule?.wait_free_minutes ?? 5} min free, then Rs.{' '}
                     {estimate?.wait_charge_per_min ?? activeRule?.wait_charge_per_min ?? 10}/min
                   </div>
+                  {stopTimerEnabled && (
+                    <div className="text-[11px] text-amber-200 mt-0.5">
+                      En-Route Stop Notice: Extra Shop/Bank stops on the way have first {stopFreeMin} min free, then Rs. {stopRatePerMin}/min.
+                    </div>
+                  )}
+                  {cancelFeeEnabled && cancelFeeAmount > 0 && (
+                    <div className="text-[11px] text-rose-200 mt-0.5">
+                      Cancellation Policy: Rs. {cancelFeeAmount} penalty applies ONLY if cancelled after Captain arrives at Pickup.
+                    </div>
+                  )}
+                  {pendingCancelDue > 0 && (
+                    <div className="mt-1.5 px-2.5 py-1 rounded-lg bg-rose-600/25 border border-rose-400/50 text-rose-100 text-[11px] font-extrabold mono-num">
+                      + Rs. {pendingCancelDue} Prior Arrival Cancellation Due → Total Ride Rs. {activeOfferFare + pendingCancelDue}
+                    </div>
+                  )}
                   {estimate?.city_slab_applied && (
                     <div className="text-[11px] text-emerald-300 font-semibold mt-0.5">
                       Mansehra In-City Slab: Rs. {estimate.city_flat_fare} up to {estimate.city_flat_km} km, then Rs. {estimate.per_km_rate}/km
@@ -1142,7 +1197,9 @@ export function CustomerApp({ onOpenDownloads }) {
                 disabled={busy}
                 className="w-full px-6 py-3.5 rounded-2xl text-sm font-extrabold bg-[#009E4D] hover:bg-[#008741] text-white shadow-lg transition disabled:opacity-60"
               >
-                {busy ? 'Broadcasting to Nearby Captains...' : `Find ${serviceType === 'car_ride' ? 'AC Car' : 'Captain'} · Rs. ${activeOfferFare}`}
+                {busy
+                  ? 'Broadcasting to Nearby Captains...'
+                  : `Find ${serviceType === 'car_ride' ? 'AC Car' : 'Captain'} · Rs. ${activeOfferFare + pendingCancelDue}`}
               </button>
             </div>
           </form>
@@ -1444,6 +1501,32 @@ export function CustomerApp({ onOpenDownloads }) {
                         <span className="font-normal text-xs text-slate-500">({formatPaymentMethodLabel(b.payment_method)})</span>
                         {b.status !== 'cancelled' && <StatusBadge value={getRidePaymentBadgeState(b)} />}
                       </div>
+                      {Number(b.prior_cancellation_fee_added || 0) > 0 && (
+                        <div className="text-[11px] font-bold text-rose-700 mono-num">
+                          Includes +Rs. {b.prior_cancellation_fee_added} prior cancellation fee
+                        </div>
+                      )}
+                      {Number(b.cancellation_fee || 0) > 0 && (
+                        <div className="text-[11px] font-extrabold text-rose-700 mono-num">
+                          Arrival Cancellation Fee Billed: Rs. {b.cancellation_fee} (added to next ride)
+                        </div>
+                      )}
+                      {(b.stop_timer_started_at || Number(b.enroute_stop_minutes || 0) > 0) && (() => {
+                        const isLive = Boolean(b.stop_timer_started_at);
+                        const sec = isLive
+                          ? Math.max(0, Math.floor((stopClockNow - new Date(b.stop_timer_started_at).getTime()) / 1000))
+                          : 0;
+                        const mm = String(Math.floor(sec / 60)).padStart(2, '0');
+                        const ss = String(sec % 60).padStart(2, '0');
+                        return (
+                          <div className="text-[11px] font-bold text-sky-800 bg-sky-50 border border-sky-200 px-2 py-0.5 rounded-lg inline-flex items-center gap-1.5 mono-num">
+                            <Clock className={`w-3 h-3 ${isLive ? 'text-rose-600 animate-pulse' : 'text-sky-600'}`} />
+                            {isLive
+                              ? `En-Route Stop Timer LIVE: ${mm}:${ss} (Recorded: ${b.enroute_stop_minutes || 0}m)`
+                              : `En-Route Stop: ${b.enroute_stop_minutes}m (+Rs. ${b.enroute_stop_charge || 0})`}
+                          </div>
+                        );
+                      })()}
                       {Number(b.discount_amount || 0) > 0 && (
                         <div className="text-[11px] font-semibold text-[#008741] mono-num">
                           Original Rs. {(Number(b.final_fare) + Number(b.discount_amount)).toFixed(0)} · Discount -Rs. {b.discount_amount} → Net Rs. {b.final_fare}
@@ -1471,10 +1554,12 @@ export function CustomerApp({ onOpenDownloads }) {
                       )}
                       {['pending', 'assigned', 'arrived'].includes(b.status) && (
                         <button
-                          onClick={() => handleCancel(b.id)}
+                          onClick={() => handleCancel(b)}
                           className="px-3 py-1.5 rounded-lg border border-rose-200 text-rose-600 font-bold hover:bg-rose-50"
                         >
-                          Cancel
+                          {b.status === 'arrived' && cancelFeeEnabled && cancelFeeAmount > 0
+                            ? `Cancel (Rs. ${cancelFeeAmount} fee)`
+                            : 'Cancel'}
                         </button>
                       )}
                       {b.status === 'completed' && !b.customer_rating && (

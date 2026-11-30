@@ -72,6 +72,7 @@ def serialize_user(user: User) -> dict:
         "referral_code": getattr(user, "referral_code", None),
         "referred_by_user_id": getattr(user, "referred_by_user_id", None),
         "referral_discount_balance": round(float(getattr(user, "referral_discount_balance", 0.0) or 0.0), 2),
+        "pending_cancellation_fee": round(float(getattr(user, "pending_cancellation_fee", 0.0) or 0.0), 2),
         "created_at": user.created_at,
         "rider_profile": serialize_rider_profile(user.rider_profile) if user.rider_profile else None,
     }

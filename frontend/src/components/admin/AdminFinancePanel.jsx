@@ -31,6 +31,14 @@ export function AdminFinancePanel({ subpage, onNotify, onRefreshBootstrap }) {
   });
   const [referralAudit, setReferralAudit] = useState({ summary: {}, items: [] });
   const [savingReferralPolicy, setSavingReferralPolicy] = useState(false);
+  const [rideFeePolicy, setRideFeePolicy] = useState({
+    cancellation_fee_enabled: 'true',
+    cancellation_fee_amount: '40',
+    stop_wait_timer_enabled: 'true',
+    stop_wait_free_minutes: '2',
+    stop_wait_charge_per_min: '10',
+  });
+  const [savingRideFeePolicy, setSavingRideFeePolicy] = useState(false);
   const [expenses, setExpenses] = useState([]);
   const [pricing, setPricing] = useState([]);
   const [payAccounts, setPayAccounts] = useState({
@@ -67,6 +75,13 @@ export function AdminFinancePanel({ subpage, onNotify, onRefreshBootstrap }) {
       referral_customer_min_fare: String(s.referral_customer_min_fare ?? '120'),
       referral_captain_bonus_rides: String(s.referral_captain_bonus_rides ?? '5'),
       referral_max_per_user: String(s.referral_max_per_user ?? '20'),
+    });
+    setRideFeePolicy({
+      cancellation_fee_enabled: String(s.cancellation_fee_enabled ?? 'true').toLowerCase() === 'false' ? 'false' : 'true',
+      cancellation_fee_amount: String(s.cancellation_fee_amount ?? '40'),
+      stop_wait_timer_enabled: String(s.stop_wait_timer_enabled ?? 'true').toLowerCase() === 'false' ? 'false' : 'true',
+      stop_wait_free_minutes: String(s.stop_wait_free_minutes ?? '2'),
+      stop_wait_charge_per_min: String(s.stop_wait_charge_per_min ?? '10'),
     });
   }, [bootstrap?.settings]);
 
@@ -180,6 +195,34 @@ export function AdminFinancePanel({ subpage, onNotify, onRefreshBootstrap }) {
       onNotify(err.message, true);
     } finally {
       setSavingReferralPolicy(false);
+    }
+  };
+
+  const handleSaveRideFeePolicy = async (e, overrides = null) => {
+    if (e) e.preventDefault();
+    setSavingRideFeePolicy(true);
+    const merged = { ...rideFeePolicy, ...(overrides || {}) };
+    if (overrides) setRideFeePolicy(merged);
+    try {
+      const updates = [
+        ['cancellation_fee_enabled', String(merged.cancellation_fee_enabled === 'false' ? 'false' : 'true')],
+        ['cancellation_fee_amount', String(Math.max(0, Number(merged.cancellation_fee_amount || 0)))],
+        ['stop_wait_timer_enabled', String(merged.stop_wait_timer_enabled === 'false' ? 'false' : 'true')],
+        ['stop_wait_free_minutes', String(Math.max(0, Number(merged.stop_wait_free_minutes || 0)))],
+        ['stop_wait_charge_per_min', String(Math.max(0, Number(merged.stop_wait_charge_per_min || 0)))],
+      ];
+      await Promise.all(
+        updates.map(([key, value]) => apiRequest(`/api/admin/settings/${key}`, { method: 'PUT', body: { value } }))
+      );
+      onNotify(
+        `Saved! Cancellation Fee: ${merged.cancellation_fee_enabled === 'true' ? `ON (Rs. ${updates[1][1]})` : 'OFF'} · Stop/Wait Timer: ${merged.stop_wait_timer_enabled === 'true' ? `ON (${updates[3][1]}m free, Rs. ${updates[4][1]}/m)` : 'OFF'}`
+      );
+      if (onRefreshBootstrap) await onRefreshBootstrap();
+      await loadFinanceData('pricing');
+    } catch (err) {
+      onNotify(err.message, true);
+    } finally {
+      setSavingRideFeePolicy(false);
     }
   };
 
@@ -565,6 +608,124 @@ export function AdminFinancePanel({ subpage, onNotify, onRefreshBootstrap }) {
             </div>
           ))}
         </div>
+
+        {/* Admin Toggles & Editable Values: Cancellation Fee & En-Route Stop/Wait Timer */}
+        <form
+          onSubmit={(e) => handleSaveRideFeePolicy(e)}
+          className="bg-white border-2 border-amber-200 rounded-2xl p-5 space-y-4 text-xs"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div className="font-extrabold text-sm text-slate-900">
+                Cancellation Penalty &amp; En-Route Stop/Wait Timer (Live ON/OFF Toggles)
+              </div>
+              <p className="text-slate-500 mt-0.5">
+                Turn either rule ON/OFF or customize the amounts anytime. Cancellation Fee adds onto the Customer&apos;s next ride only if they cancel AFTER Captain arrives.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={savingRideFeePolicy}
+                onClick={() =>
+                  handleSaveRideFeePolicy(null, {
+                    cancellation_fee_enabled: rideFeePolicy.cancellation_fee_enabled === 'false' ? 'true' : 'false',
+                  })
+                }
+                className={`px-3 py-1.5 rounded-full font-extrabold text-[11px] transition cursor-pointer ${
+                  rideFeePolicy.cancellation_fee_enabled === 'false'
+                    ? 'bg-slate-200 text-slate-700 hover:bg-slate-300'
+                    : 'bg-rose-600 text-white hover:bg-rose-700'
+                }`}
+              >
+                {rideFeePolicy.cancellation_fee_enabled === 'false' ? 'CANCEL FEE: OFF (Click to ON)' : 'CANCEL FEE: ON ✓'}
+              </button>
+              <button
+                type="button"
+                disabled={savingRideFeePolicy}
+                onClick={() =>
+                  handleSaveRideFeePolicy(null, {
+                    stop_wait_timer_enabled: rideFeePolicy.stop_wait_timer_enabled === 'false' ? 'true' : 'false',
+                  })
+                }
+                className={`px-3 py-1.5 rounded-full font-extrabold text-[11px] transition cursor-pointer ${
+                  rideFeePolicy.stop_wait_timer_enabled === 'false'
+                    ? 'bg-slate-200 text-slate-700 hover:bg-slate-300'
+                    : 'bg-amber-500 text-slate-950 hover:bg-amber-400'
+                }`}
+              >
+                {rideFeePolicy.stop_wait_timer_enabled === 'false' ? 'STOP TIMER: OFF (Click to ON)' : 'STOP TIMER: ON ✓'}
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+            <div>
+              <label className="text-[11px] font-bold text-slate-600 block mb-1">Cancellation Fee Switch</label>
+              <select
+                value={rideFeePolicy.cancellation_fee_enabled}
+                onChange={(e) => setRideFeePolicy({ ...rideFeePolicy, cancellation_fee_enabled: e.target.value })}
+                className="w-full px-3 py-2 rounded-xl border border-rose-300 bg-rose-50 font-extrabold text-slate-900"
+              >
+                <option value="true">ON — Charge Arrival Cancel Fee</option>
+                <option value="false">OFF — Free Cancellation</option>
+              </select>
+            </div>
+            <div>
+              <label className="text-[11px] font-bold text-slate-600 block mb-1">Cancellation Fee (Rs.)</label>
+              <input
+                type="number"
+                min="0"
+                max="5000"
+                value={rideFeePolicy.cancellation_fee_amount}
+                onChange={(e) => setRideFeePolicy({ ...rideFeePolicy, cancellation_fee_amount: e.target.value })}
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 mono-num font-extrabold"
+              />
+            </div>
+            <div>
+              <label className="text-[11px] font-bold text-slate-600 block mb-1">En-Route Stop Timer Switch</label>
+              <select
+                value={rideFeePolicy.stop_wait_timer_enabled}
+                onChange={(e) => setRideFeePolicy({ ...rideFeePolicy, stop_wait_timer_enabled: e.target.value })}
+                className="w-full px-3 py-2 rounded-xl border border-amber-300 bg-amber-50 font-extrabold text-slate-900"
+              >
+                <option value="true">ON — Rider Stop Timer Active</option>
+                <option value="false">OFF — Stop Timer Disabled</option>
+              </select>
+            </div>
+            <div>
+              <label className="text-[11px] font-bold text-slate-600 block mb-1">Free Stop Grace (min)</label>
+              <input
+                type="number"
+                min="0"
+                max="60"
+                value={rideFeePolicy.stop_wait_free_minutes}
+                onChange={(e) => setRideFeePolicy({ ...rideFeePolicy, stop_wait_free_minutes: e.target.value })}
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 mono-num font-extrabold"
+              />
+            </div>
+            <div>
+              <label className="text-[11px] font-bold text-slate-600 block mb-1">Extra Stop Rate / min (Rs.)</label>
+              <input
+                type="number"
+                min="0"
+                max="500"
+                value={rideFeePolicy.stop_wait_charge_per_min}
+                onChange={(e) => setRideFeePolicy({ ...rideFeePolicy, stop_wait_charge_per_min: e.target.value })}
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 mono-num font-extrabold"
+              />
+            </div>
+          </div>
+
+          <button
+            type="submit"
+            disabled={savingRideFeePolicy}
+            className="px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-extrabold inline-flex items-center gap-1.5"
+          >
+            <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+            {savingRideFeePolicy ? 'Saving...' : 'Save Cancellation & Stop Timer Rules'}
+          </button>
+        </form>
       </div>
     );
   }

@@ -1472,6 +1472,21 @@ export function AdminDashboard({ onOpenDownloads }) {
                         </td>
                         <td className="p-3.5 mono-num">
                           <div className="font-bold">Rs. {b.final_fare}</div>
+                          {Number(b.enroute_stop_minutes || 0) > 0 && (
+                            <div className="text-[11px] text-sky-700 font-semibold">
+                              Stop Wait: {b.enroute_stop_minutes}m (+Rs. {b.enroute_stop_charge || 0})
+                            </div>
+                          )}
+                          {Number(b.prior_cancellation_fee_added || 0) > 0 && (
+                            <div className="text-[11px] text-rose-700 font-semibold">
+                              +Rs. {b.prior_cancellation_fee_added} Cancel Due
+                            </div>
+                          )}
+                          {Number(b.cancellation_fee || 0) > 0 && (
+                            <div className="text-[11px] text-rose-700 font-extrabold">
+                              Cancel Fee Billed: Rs. {b.cancellation_fee}
+                            </div>
+                          )}
                           {Number(b.discount_amount || 0) > 0 && (
                             <div className="text-[11px] text-[#008741] font-semibold">
                               Original Rs. {(Number(b.final_fare) + Number(b.discount_amount)).toFixed(0)} · Disc -Rs. {b.discount_amount}

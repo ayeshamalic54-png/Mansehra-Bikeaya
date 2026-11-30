@@ -127,8 +127,14 @@ class BookingStatusUpdate(BaseModel):
     status: str = Field(..., pattern="^(arrived|in_progress|completed|cancelled)$")
     final_fare_override: Optional[float] = Field(None, ge=10)
     wait_minutes: Optional[int] = Field(None, ge=0, le=300)
+    stop_minutes: Optional[int] = Field(None, ge=0, le=300)
     payment_collector: Optional[str] = Field(None, pattern="^(rider|admin)$")
     cancelled_reason: Optional[str] = None
+
+
+class RiderStopTimerRequest(BaseModel):
+    action: str = Field(..., pattern="^(start|pause|stop|reset|set)$")
+    stop_minutes: Optional[int] = Field(None, ge=0, le=300)
 
 
 class BookingRatingCreate(BaseModel):
@@ -221,6 +227,7 @@ class AdminCustomerUpdate(BaseModel):
     email: Optional[str] = None
     password: Optional[str] = Field(None, min_length=4, max_length=100)
     is_active: Optional[bool] = None
+    pending_cancellation_fee: Optional[float] = Field(None, ge=0.0, le=50000.0)
 
 
 class AdminBookingUpdate(BaseModel):
@@ -232,6 +239,8 @@ class AdminBookingUpdate(BaseModel):
     distance_km: Optional[float] = Field(None, ge=0.5, le=300.0)
     wait_minutes: Optional[int] = Field(None, ge=0, le=300)
     wait_charge: Optional[float] = Field(None, ge=0)
+    enroute_stop_minutes: Optional[int] = Field(None, ge=0, le=300)
+    enroute_stop_charge: Optional[float] = Field(None, ge=0)
     discount_amount: Optional[float] = Field(None, ge=0)
     final_fare: Optional[float] = Field(None, ge=10)
     payment_method: Optional[str] = Field(None, pattern="^(cash|easypaisa|upaisa|jazzcash|bank|wallet)$")

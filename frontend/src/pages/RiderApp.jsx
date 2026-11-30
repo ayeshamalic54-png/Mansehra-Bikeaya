@@ -5,6 +5,7 @@ import {
   Bike,
   Car,
   CheckCircle2,
+  Clock,
   Download,
   LocateFixed,
   LogOut,
@@ -70,6 +71,9 @@ export function RiderApp({ onOpenDownloads }) {
   const [proofDrafts, setProofDrafts] = useState({});
   const [submittingTopup, setSubmittingTopup] = useState(false);
   const [waitDrafts, setWaitDrafts] = useState({});
+  const [stopDrafts, setStopDrafts] = useState({});
+  const [stopBusyId, setStopBusyId] = useState(null);
+  const [stopClockNow, setStopClockNow] = useState(() => Date.now());
   const [offerDrafts, setOfferDrafts] = useState({}); // { [bookingId]: { fare, eta, note } }
   const [includeOtherVehicles, setIncludeOtherVehicles] = useState(false);
   const [profileForm, setProfileForm] = useState({
@@ -396,23 +400,58 @@ export function RiderApp({ onOpenDownloads }) {
     setMsg('');
     try {
       const draftWait = waitDrafts[bookingId];
+      const draftStop = stopDrafts[bookingId];
       const body = { status: nextStatus };
       if ((nextStatus === 'in_progress' || nextStatus === 'completed') && draftWait !== undefined && draftWait !== '') {
         body.wait_minutes = Math.max(0, Number(draftWait) || 0);
+      }
+      if (nextStatus === 'completed' && draftStop !== undefined && draftStop !== '') {
+        body.stop_minutes = Math.max(0, Number(draftStop) || 0);
       }
       const updated = await apiRequest(`/api/riders/jobs/${bookingId}/status`, {
         method: 'POST',
         body,
       });
+      const extraParts = [];
+      if (updated.wait_charge > 0) extraParts.push(`Pickup Wait Rs. ${updated.wait_charge}`);
+      if (updated.enroute_stop_charge > 0) extraParts.push(`Stop Wait Rs. ${updated.enroute_stop_charge}`);
       setMsg(
         `Ride ${updated.booking_code} updated to ${updated.status}${
-          updated.wait_charge > 0 ? ` (Late fee Rs. ${updated.wait_charge} added)` : ''
+          extraParts.length > 0 ? ` (${extraParts.join(' · ')})` : ''
         }.`
       );
       await refreshMe();
       await loadAll();
     } catch (e) {
       setErr(e.message);
+    }
+  };
+
+  const handleStopTimer = async (bookingId, action, manualStopMins = undefined) => {
+    setErr('');
+    setMsg('');
+    setStopBusyId(bookingId);
+    try {
+      const body = { action };
+      if (manualStopMins !== undefined && manualStopMins !== '') {
+        body.stop_minutes = Math.max(0, Number(manualStopMins) || 0);
+      }
+      const updated = await apiRequest(`/api/riders/jobs/${bookingId}/stop-timer`, {
+        method: 'POST',
+        body,
+      });
+      if (action === 'start') {
+        setMsg(`Stop/Wait Timer started for ${updated.booking_code}.`);
+      } else {
+        setMsg(
+          `Stop Timer updated: ${updated.enroute_stop_minutes} min (Extra Rs. ${updated.enroute_stop_charge}) · Total Rs. ${updated.final_fare}.`
+        );
+      }
+      await loadAll();
+    } catch (e) {
+      setErr(e.message);
+    } finally {
+      setStopBusyId(null);
     }
   };
 
@@ -469,6 +508,14 @@ export function RiderApp({ onOpenDownloads }) {
   };
 
   const activeJobs = myJobs.filter((j) => ['assigned', 'arrived', 'in_progress'].includes(j.status));
+  const hasRunningStopTimer = activeJobs.some(
+    (j) => j.status === 'in_progress' && Boolean(j.stop_timer_started_at)
+  );
+  useEffect(() => {
+    if (!hasRunningStopTimer) return undefined;
+    const id = setInterval(() => setStopClockNow(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, [hasRunningStopTimer]);
   const completedJobs =
     ledgerData.completed_rides && ledgerData.completed_rides.length > 0
       ? ledgerData.completed_rides
@@ -1578,6 +1625,9 @@ export function RiderApp({ onOpenDownloads }) {
                       <span>
                         Fare ({formatPaymentMethodLabel(job.payment_method)}): Rs. {job.final_fare}
                         {job.wait_charge > 0 && ` (incl. Rs. ${job.wait_charge} wait)`}
+                        {Number(job.enroute_stop_charge || 0) > 0 && ` (+Rs. ${job.enroute_stop_charge} stop)`}
+                        {Number(job.prior_cancellation_fee_added || 0) > 0 &&
+                          ` (incl. Rs. ${job.prior_cancellation_fee_added} cancel due)`}
                       </span>
                       <StatusBadge value={getRidePaymentBadgeState(job)} />
                     </div>
@@ -1613,6 +1663,67 @@ export function RiderApp({ onOpenDownloads }) {
                       </div>
                     );
                   })()}
+
+                  {job.status === 'in_progress' &&
+                    String(bootstrap?.settings?.stop_wait_timer_enabled ?? 'true').toLowerCase() !== 'false' && (() => {
+                      const sFree = Number(bootstrap?.settings?.stop_wait_free_minutes ?? 2);
+                      const sRate = Number(bootstrap?.settings?.stop_wait_charge_per_min ?? 10);
+                      const isRunning = Boolean(job.stop_timer_started_at);
+                      const liveSec = isRunning
+                        ? Math.max(0, Math.floor((stopClockNow - new Date(job.stop_timer_started_at).getTime()) / 1000))
+                        : 0;
+                      const mm = String(Math.floor(liveSec / 60)).padStart(2, '0');
+                      const ss = String(liveSec % 60).padStart(2, '0');
+                      return (
+                        <div className="p-3 rounded-xl bg-sky-50 border-2 border-sky-200 space-y-2 text-[11px]">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                              <div className="font-extrabold text-sky-950 inline-flex items-center gap-1.5">
+                                <Clock className={`w-3.5 h-3.5 ${isRunning ? 'text-rose-600 animate-pulse' : 'text-sky-600'}`} />
+                                En-Route Stop / Shop Wait Timer
+                              </div>
+                              <div className="text-sky-800/80 font-semibold">
+                                Free {sFree}m, then Rs. {sRate}/min · Recorded: <strong>{job.enroute_stop_minutes || 0}m</strong> (Rs. {job.enroute_stop_charge || 0})
+                              </div>
+                            </div>
+                            {isRunning && (
+                              <span className="px-2.5 py-1 rounded-full bg-rose-600 text-white font-extrabold mono-num text-xs animate-pulse">
+                                LIVE {mm}:{ss}
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={stopBusyId === job.id}
+                              onClick={() => handleStopTimer(job.id, isRunning ? 'pause' : 'start')}
+                              className={`flex-1 py-2 px-3 rounded-lg font-extrabold text-white transition ${
+                                isRunning ? 'bg-rose-600 hover:bg-rose-700' : 'bg-sky-600 hover:bg-sky-700'
+                              }`}
+                            >
+                              {isRunning ? 'Pause Stop Timer & Apply Fare' : 'Start Stop / Wait Timer'}
+                            </button>
+                            <input
+                              type="number"
+                              min="0"
+                              max="300"
+                              placeholder="Min"
+                              value={stopDrafts[job.id] ?? ''}
+                              onChange={(e) => setStopDrafts((prev) => ({ ...prev, [job.id]: e.target.value }))}
+                              className="w-16 px-2 py-2 rounded-lg border border-sky-300 bg-white text-slate-900 mono-num font-bold text-right"
+                            />
+                            <button
+                              type="button"
+                              disabled={stopBusyId === job.id || stopDrafts[job.id] === undefined || stopDrafts[job.id] === ''}
+                              onClick={() => handleStopTimer(job.id, 'set', stopDrafts[job.id])}
+                              className="px-3 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white font-bold"
+                            >
+                              Set Min
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })()}
 
                   <div className="flex gap-2">
                     {job.status === 'assigned' && (

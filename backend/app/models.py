@@ -31,6 +31,7 @@ class User(Base):
     referral_code = Column(String(24), unique=True, index=True, nullable=True)
     referred_by_user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
     referral_discount_balance = Column(Float, default=0.0, nullable=False)
+    pending_cancellation_fee = Column(Float, default=0.0, nullable=False)
     created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
 
     rider_profile = relationship("RiderProfile", back_populates="user", uselist=False)
@@ -158,6 +159,11 @@ class Booking(Base):
     promo_code = Column(String(40), nullable=True)
     wait_minutes = Column(Integer, default=0, nullable=False)
     wait_charge = Column(Float, default=0.0, nullable=False)
+    enroute_stop_minutes = Column(Integer, default=0, nullable=False)
+    enroute_stop_charge = Column(Float, default=0.0, nullable=False)
+    stop_timer_started_at = Column(DateTime(timezone=True), nullable=True)
+    cancellation_fee = Column(Float, default=0.0, nullable=False)
+    prior_cancellation_fee_added = Column(Float, default=0.0, nullable=False)
     final_fare = Column(Float, nullable=False)
 
     # Snapshot at booking/completion time so future rate edits never alter historical reports

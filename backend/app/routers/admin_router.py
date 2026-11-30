@@ -28,6 +28,7 @@ from app.routers.bookings_router import (
     booking_query_with_relations,
     build_customer_history_map,
     generate_booking_code,
+    process_booking_cancellation,
     serialize_booking,
 )
 from app.routers.sos_router import serialize_sos_alert
@@ -492,8 +493,12 @@ def admin_update_booking_status(
     if payload.status == "cancelled":
         if booking.status == "completed":
             raise HTTPException(status_code=400, detail="Completed ride cannot be cancelled")
-        booking.status = "cancelled"
-        booking.cancelled_reason = payload.cancelled_reason or "Cancelled by Admin"
+        process_booking_cancellation(
+            db,
+            booking,
+            by_customer=False,
+            reason=payload.cancelled_reason or "Cancelled by Admin",
+        )
         db.commit()
     elif payload.status == "completed":
         booking = complete_booking_and_post_ledger(
@@ -503,6 +508,7 @@ def admin_update_booking_status(
             final_fare_override=payload.final_fare_override,
             payment_collector_override=payload.payment_collector,
             wait_minutes_override=payload.wait_minutes,
+            stop_minutes_override=payload.stop_minutes,
         )
     else:
         booking.status = payload.status
@@ -1121,6 +1127,8 @@ def list_customers(
             "phone": c.phone,
             "email": c.email,
             "is_active": c.is_active,
+            "pending_cancellation_fee": round(float(getattr(c, "pending_cancellation_fee", 0.0) or 0.0), 2),
+            "referral_discount_balance": round(float(getattr(c, "referral_discount_balance", 0.0) or 0.0), 2),
             "total_bookings": counts.get(c.id, 0),
             "total_spent": round(float(spent.get(c.id, 0.0)), 2),
             "created_at": c.created_at,
@@ -1182,8 +1190,16 @@ def admin_update_customer(
         user.password_hash = hash_password(payload.password.strip())
     if payload.is_active is not None:
         user.is_active = payload.is_active
+    if payload.pending_cancellation_fee is not None:
+        user.pending_cancellation_fee = round(float(payload.pending_cancellation_fee), 2)
     db.commit()
-    return {"id": user.id, "full_name": user.full_name, "phone": user.phone, "is_active": user.is_active}
+    return {
+        "id": user.id,
+        "full_name": user.full_name,
+        "phone": user.phone,
+        "is_active": user.is_active,
+        "pending_cancellation_fee": round(float(getattr(user, "pending_cancellation_fee", 0.0) or 0.0), 2),
+    }
 
 
 @router.delete("/customers/{user_id}")

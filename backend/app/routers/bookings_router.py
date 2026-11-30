@@ -28,6 +28,7 @@ from app.services.finance import (
     compute_commission,
     estimate_booking_fare,
     find_nearest_captains_for_booking,
+    get_ride_fee_policy,
     get_topup_policy,
     utcnow,
 )
@@ -214,6 +215,11 @@ def serialize_booking(
         "promo_code": b.promo_code,
         "wait_minutes": b.wait_minutes,
         "wait_charge": b.wait_charge,
+        "enroute_stop_minutes": int(getattr(b, "enroute_stop_minutes", 0) or 0),
+        "enroute_stop_charge": round(float(getattr(b, "enroute_stop_charge", 0.0) or 0.0), 2),
+        "stop_timer_started_at": getattr(b, "stop_timer_started_at", None),
+        "cancellation_fee": round(float(getattr(b, "cancellation_fee", 0.0) or 0.0), 2),
+        "prior_cancellation_fee_added": round(float(getattr(b, "prior_cancellation_fee_added", 0.0) or 0.0), 2),
         "final_fare": b.final_fare,
         "commission_type_snapshot": b.commission_type_snapshot,
         "commission_rate_snapshot": b.commission_rate_snapshot,
@@ -311,6 +317,16 @@ def create_customer_booking(
                     2,
                 )
 
+    prior_cancel_due = 0.0
+    if current_user.role == "customer":
+        pending_due = round(float(getattr(current_user, "pending_cancellation_fee", 0.0) or 0.0), 2)
+        if pending_due > 0:
+            prior_cancel_due = pending_due
+            final_fare = float(round(final_fare + prior_cancel_due))
+            current_user.pending_cancellation_fee = 0.0
+            if rule:
+                comm_type, comm_val, comm_amount, rider_net = compute_commission(final_fare, rule, None)
+
     p_zone_row = db.query(MansehraZone).filter(MansehraZone.name == payload.pickup_zone).first()
     d_zone_row = db.query(MansehraZone).filter(MansehraZone.name == payload.drop_zone).first()
     collector = "rider" if payload.payment_method == "cash" else "admin"
@@ -333,6 +349,7 @@ def create_customer_booking(
         promo_code=applied_promo,
         wait_minutes=est["wait_minutes"],
         wait_charge=est["wait_charge"],
+        prior_cancellation_fee_added=prior_cancel_due,
         final_fare=final_fare,
         commission_type_snapshot=comm_type,
         commission_rate_snapshot=comm_val,
@@ -393,7 +410,8 @@ def raise_booking_offer_fare(
     if payload.new_fare < min_floor:
         raise HTTPException(status_code=400, detail=f"Offer fare must be at least Rs. {min_floor:.0f}")
 
-    booking.final_fare = float(round(payload.new_fare))
+    prior_added = float(getattr(booking, "prior_cancellation_fee_added", 0.0) or 0.0)
+    booking.final_fare = float(round(payload.new_fare + prior_added))
     rule = db.query(PricingRule).filter(PricingRule.service_type == booking.service_type).first()
     if rule:
         c_type, c_val, comm, net = compute_commission(booking.final_fare, rule, None)
@@ -441,7 +459,8 @@ def accept_captain_offer(
             detail=block_reason or "Selected Captain cannot take rides right now",
         )
 
-    agreed_fare = float(round(offer.offered_fare))
+    prior_added = float(getattr(booking, "prior_cancellation_fee_added", 0.0) or 0.0)
+    agreed_fare = float(round(offer.offered_fare + prior_added))
     booking.final_fare = agreed_fare
     booking.rider_id = captain.id
     booking.status = "assigned"
@@ -532,6 +551,48 @@ def get_my_bookings(
     return [serialize_booking(b, customer_history_map=history_map) for b in rows]
 
 
+def process_booking_cancellation(
+    db: Session,
+    booking: Booking,
+    *,
+    by_customer: bool,
+    reason: str,
+) -> None:
+    """Cancel booking safely, restore unused credits/prior dues, and apply arrival penalty if enabled."""
+    was_arrived = booking.status == "arrived"
+    booking.status = "cancelled"
+    booking.cancelled_reason = reason
+    booking.stop_timer_started_at = None
+
+    cust = db.query(User).filter(User.id == booking.customer_id).first() if booking.customer_id else None
+    if cust:
+        if booking.promo_code == "REF-BONUS" and float(booking.discount_amount or 0.0) > 0:
+            cust.referral_discount_balance = round(
+                float(getattr(cust, "referral_discount_balance", 0.0) or 0.0) + float(booking.discount_amount or 0.0),
+                2,
+            )
+        prior_added = float(getattr(booking, "prior_cancellation_fee_added", 0.0) or 0.0)
+        if prior_added > 0:
+            cust.pending_cancellation_fee = round(
+                float(getattr(cust, "pending_cancellation_fee", 0.0) or 0.0) + prior_added,
+                2,
+            )
+            booking.prior_cancellation_fee_added = 0.0
+        if by_customer and was_arrived:
+            fee_policy = get_ride_fee_policy(db)
+            if fee_policy["cancellation_fee_enabled"] and fee_policy["cancellation_fee_amount"] > 0:
+                penalty = round(float(fee_policy["cancellation_fee_amount"]), 2)
+                booking.cancellation_fee = penalty
+                cust.pending_cancellation_fee = round(
+                    float(getattr(cust, "pending_cancellation_fee", 0.0) or 0.0) + penalty,
+                    2,
+                )
+
+    for o in booking.offers:
+        if o.status == "pending":
+            o.status = "declined"
+
+
 @router.post("/bookings/{booking_id}/cancel")
 def cancel_booking(
     booking_id: int,
@@ -551,18 +612,12 @@ def cancel_booking(
     if current_user.role == "customer" and booking.status == "in_progress":
         raise HTTPException(status_code=400, detail="Cannot cancel a ride already in progress; contact support")
 
-    booking.status = "cancelled"
-    booking.cancelled_reason = reason
-    if booking.promo_code == "REF-BONUS" and float(booking.discount_amount or 0.0) > 0 and booking.customer_id:
-        cust = db.query(User).filter(User.id == booking.customer_id).first()
-        if cust:
-            cust.referral_discount_balance = round(
-                float(getattr(cust, "referral_discount_balance", 0.0) or 0.0) + float(booking.discount_amount or 0.0),
-                2,
-            )
-    for o in booking.offers:
-        if o.status == "pending":
-            o.status = "declined"
+    process_booking_cancellation(
+        db,
+        booking,
+        by_customer=(current_user.role == "customer"),
+        reason=reason,
+    )
     db.commit()
     booking = booking_query_with_relations(db).filter(Booking.id == booking.id).first()
     return serialize_booking(booking)

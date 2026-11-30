@@ -256,6 +256,76 @@ def is_mansehra_in_city_zone(zone: Optional[MansehraZone]) -> bool:
     return float(zone.approx_km_from_center or 0.0) <= 8.0
 
 
+def get_ride_fee_policy(db: Session) -> dict:
+    """Return dynamic Admin toggles & editable rates for Cancellation Fee and En-Route Stop Timer."""
+    keys = (
+        "cancellation_fee_enabled",
+        "cancellation_fee_amount",
+        "stop_wait_timer_enabled",
+        "stop_wait_free_minutes",
+        "stop_wait_charge_per_min",
+    )
+    rows = {s.key: s.value for s in db.query(SystemSetting).filter(SystemSetting.key.in_(keys)).all()}
+
+    def _f(key: str, default: float) -> float:
+        try:
+            return max(0.0, float(rows.get(key, default)))
+        except (TypeError, ValueError):
+            return default
+
+    def _i(key: str, default: int) -> int:
+        try:
+            return max(0, int(float(rows.get(key, default))))
+        except (TypeError, ValueError):
+            return default
+
+    return {
+        "cancellation_fee_enabled": _parse_bool_setting(rows.get("cancellation_fee_enabled"), default=True),
+        "cancellation_fee_amount": round(_f("cancellation_fee_amount", 40.0), 2),
+        "stop_wait_timer_enabled": _parse_bool_setting(rows.get("stop_wait_timer_enabled"), default=True),
+        "stop_wait_free_minutes": _i("stop_wait_free_minutes", 2),
+        "stop_wait_charge_per_min": round(_f("stop_wait_charge_per_min", 10.0), 2),
+    }
+
+
+def apply_enroute_stop_charge_to_booking(
+    booking: Booking,
+    policy: dict,
+    *,
+    finalize_running: bool = False,
+    stop_minutes_override: Optional[int] = None,
+) -> float:
+    """Compute en-route stop fee beyond free grace minutes and apply delta cleanly to final_fare."""
+    current_mins = int(getattr(booking, "enroute_stop_minutes", 0) or 0)
+    if finalize_running and getattr(booking, "stop_timer_started_at", None) is not None:
+        started = booking.stop_timer_started_at
+        started_utc = started if started.tzinfo else started.replace(tzinfo=timezone.utc)
+        elapsed_sec = max(0.0, (utcnow() - started_utc).total_seconds())
+        added_mins = int((elapsed_sec + 30) // 60) if elapsed_sec >= 1 else 0
+        current_mins = max(0, current_mins + added_mins)
+        booking.stop_timer_started_at = None
+
+    if stop_minutes_override is not None:
+        current_mins = max(0, int(stop_minutes_override))
+        if finalize_running:
+            booking.stop_timer_started_at = None
+
+    booking.enroute_stop_minutes = current_mins
+    prev_charge = float(getattr(booking, "enroute_stop_charge", 0.0) or 0.0)
+    if policy.get("stop_wait_timer_enabled", True):
+        free_mins = int(policy.get("stop_wait_free_minutes", 2) or 0)
+        rate = float(policy.get("stop_wait_charge_per_min", 10.0) or 0.0)
+        new_charge = round(max(0, current_mins - free_mins) * rate, 2)
+    else:
+        new_charge = prev_charge if stop_minutes_override is None else 0.0
+
+    delta = round(new_charge - prev_charge, 2)
+    booking.enroute_stop_charge = new_charge
+    if delta != 0.0:
+        booking.final_fare = float(round(max(10.0, float(booking.final_fare or 0.0) + delta)))
+    return new_charge
+
+
 def apply_wait_charge_to_booking(
     booking: Booking,
     rule: Optional[PricingRule],
@@ -397,6 +467,7 @@ def complete_booking_and_post_ledger(
     final_fare_override: Optional[float] = None,
     payment_collector_override: Optional[str] = None,
     wait_minutes_override: Optional[int] = None,
+    stop_minutes_override: Optional[int] = None,
 ) -> Booking:
     if booking.status == "completed":
         raise HTTPException(status_code=400, detail="Booking is already completed")
@@ -413,10 +484,19 @@ def complete_booking_and_post_ledger(
     if not rule:
         raise HTTPException(status_code=404, detail="Pricing rule missing")
 
+    fee_policy = get_ride_fee_policy(db)
     if final_fare_override is not None:
+        if getattr(booking, "stop_timer_started_at", None) is not None:
+            booking.stop_timer_started_at = None
         final_fare = float(round(final_fare_override))
     else:
         apply_wait_charge_to_booking(booking, rule, wait_minutes_override=wait_minutes_override)
+        apply_enroute_stop_charge_to_booking(
+            booking,
+            fee_policy,
+            finalize_running=True,
+            stop_minutes_override=stop_minutes_override,
+        )
         final_fare = float(round(booking.final_fare))
 
     if payment_collector_override:

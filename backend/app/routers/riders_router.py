@@ -26,16 +26,19 @@ from app.schemas import (
     RiderLocationUpdate,
     RiderProfileSelfUpdate,
     RiderSettlementSubmit,
+    RiderStopTimerRequest,
     RiderTopupProofSubmit,
     RiderTopupSubmit,
 )
 from app.services.finance import (
+    apply_enroute_stop_charge_to_booking,
     apply_wait_charge_to_booking,
     can_captain_work,
     captain_matches_service,
     complete_booking_and_post_ledger,
     compute_commission,
     find_nearest_captains_for_booking,
+    get_ride_fee_policy,
     get_topup_policy,
     haversine_km,
     resolve_nearest_zone_name,
@@ -465,8 +468,61 @@ def update_rider_job_status(
             final_fare_override=payload.final_fare_override,
             payment_collector_override=payload.payment_collector,
             wait_minutes_override=payload.wait_minutes,
+            stop_minutes_override=payload.stop_minutes,
         )
 
+    booking = booking_query_with_relations(db).filter(Booking.id == booking.id).first()
+    return serialize_booking(booking, db=db)
+
+
+@router.post("/jobs/{booking_id}/stop-timer")
+def update_enroute_stop_timer(
+    booking_id: int,
+    payload: RiderStopTimerRequest,
+    current_user: User = Depends(require_roles("rider")),
+    db: Session = Depends(get_db),
+):
+    """Start, pause/stop, or set en-route customer Shop/Bank Stop Wait Timer while ride is in progress."""
+    booking = booking_query_with_relations(db).filter(Booking.id == booking_id).first()
+    if not booking:
+        raise HTTPException(status_code=404, detail="Booking not found")
+    if booking.rider_id != current_user.id:
+        raise HTTPException(status_code=403, detail="This booking is not assigned to you")
+    if booking.status != "in_progress":
+        raise HTTPException(status_code=400, detail="En-route Stop Timer can only be used while ride is in progress")
+
+    policy = get_ride_fee_policy(db)
+    if not policy["stop_wait_timer_enabled"] and payload.action in ("start", "pause", "stop", "set"):
+        raise HTTPException(status_code=400, detail="En-route Stop/Wait Timer is currently turned OFF by Admin")
+
+    if payload.action == "start":
+        if booking.stop_timer_started_at is None:
+            booking.stop_timer_started_at = utcnow()
+    elif payload.action in ("pause", "stop"):
+        apply_enroute_stop_charge_to_booking(booking, policy, finalize_running=True)
+    elif payload.action == "reset":
+        booking.stop_timer_started_at = None
+        apply_enroute_stop_charge_to_booking(booking, policy, finalize_running=True, stop_minutes_override=0)
+    elif payload.action == "set":
+        if payload.stop_minutes is None:
+            raise HTTPException(status_code=422, detail="stop_minutes is required for action='set'")
+        apply_enroute_stop_charge_to_booking(
+            booking,
+            policy,
+            finalize_running=True,
+            stop_minutes_override=payload.stop_minutes,
+        )
+
+    rule = db.query(PricingRule).filter(PricingRule.service_type == booking.service_type).first()
+    rp = booking.rider.rider_profile if booking.rider else None
+    if rule:
+        c_type, c_val, comm, net = compute_commission(booking.final_fare, rule, rp)
+        booking.commission_type_snapshot = c_type
+        booking.commission_rate_snapshot = c_val
+        booking.commission_amount = comm
+        booking.rider_earning = net
+
+    db.commit()
     booking = booking_query_with_relations(db).filter(Booking.id == booking.id).first()
     return serialize_booking(booking, db=db)
 

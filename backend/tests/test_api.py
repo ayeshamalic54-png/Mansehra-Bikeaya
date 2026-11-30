@@ -2762,6 +2762,233 @@ def test_urdu_tts_endpoint_caching_and_fallback(client, monkeypatch):
     assert r_down.status_code == 503
 
 
+def test_cancellation_fee_and_enroute_stop_timer_toggles(client):
+    admin_token = client.post(
+        "/api/auth/login",
+        json={"phone_or_email": "03139620729", "password": "superadmin99"},
+    ).json()["access_token"]
+    bike_token = client.post(
+        "/api/auth/login",
+        json={"phone_or_email": "03112222222", "password": "rider123"},
+    ).json()["access_token"]
+    bike_id = client.get("/api/auth/me", headers=_auth_header(bike_token)).json()["user"]["id"]
+
+    cust_res = client.post(
+        "/api/auth/register",
+        json={
+            "full_name": "Cancel & Stop Tester",
+            "phone": "03448889911",
+            "password": "custpass99",
+            "role": "customer",
+        },
+    )
+    assert cust_res.status_code == 201, cust_res.text
+    cust_token = cust_res.json()["access_token"]
+    cust_id = cust_res.json()["user"]["id"]
+
+    try:
+        # 1. Admin configures dynamic Cancellation Fee (Rs. 45) & En-Route Stop Timer (1m free, Rs. 15/min)
+        for k, v in (
+            ("cancellation_fee_enabled", "true"),
+            ("cancellation_fee_amount", "45"),
+            ("stop_wait_timer_enabled", "true"),
+            ("stop_wait_free_minutes", "1"),
+            ("stop_wait_charge_per_min", "15"),
+        ):
+            assert (
+                client.put(
+                    f"/api/admin/settings/{k}",
+                    headers=_auth_header(admin_token),
+                    json={"value": v},
+                ).status_code
+                == 200
+            )
+        assert (
+            client.patch(
+                f"/api/admin/riders/{bike_id}",
+                headers=_auth_header(admin_token),
+                json={"is_topup_exempt": True, "is_verified": True, "is_online": True},
+            ).status_code
+            == 200
+        )
+
+        # 2. Booking #1: Rider accepts & arrives -> Customer cancels -> Rs. 45 pending cancellation fee
+        b1 = client.post(
+            "/api/bookings",
+            headers=_auth_header(cust_token),
+            json={
+                "service_type": "bike_ride",
+                "pickup_zone": "Mansehra — Punjab Chowk",
+                "pickup_address": "Punjab Chowk",
+                "drop_zone": "Mansehra — Pakhwal Chowk",
+                "drop_address": "Pakhwal Chowk",
+                "distance_km": 2.0,
+                "payment_method": "cash",
+                "offer_fare": 150,
+            },
+        )
+        assert b1.status_code == 201, b1.text
+        b1_id = b1.json()["id"]
+        assert client.post(f"/api/riders/jobs/{b1_id}/accept", headers=_auth_header(bike_token)).status_code == 200
+        assert (
+            client.post(
+                f"/api/riders/jobs/{b1_id}/status",
+                headers=_auth_header(bike_token),
+                json={"status": "arrived"},
+            ).status_code
+            == 200
+        )
+        cancel1 = client.post(f"/api/bookings/{b1_id}/cancel", headers=_auth_header(cust_token))
+        assert cancel1.status_code == 200, cancel1.text
+        assert cancel1.json()["cancellation_fee"] == 45.0
+        me_after_c1 = client.get("/api/auth/me", headers=_auth_header(cust_token)).json()["user"]
+        assert me_after_c1["pending_cancellation_fee"] == 45.0
+
+        # 3. Booking #2 rolls Rs. 45 into final_fare automatically (150 + 45 = 195); cancelling before arrival restores Rs. 45
+        b2 = client.post(
+            "/api/bookings",
+            headers=_auth_header(cust_token),
+            json={
+                "service_type": "bike_ride",
+                "pickup_zone": "Mansehra — Punjab Chowk",
+                "pickup_address": "Punjab Chowk",
+                "drop_zone": "Mansehra — Baidra Chowk",
+                "drop_address": "Baidra Chowk",
+                "distance_km": 2.0,
+                "payment_method": "cash",
+                "offer_fare": 150,
+            },
+        )
+        assert b2.status_code == 201, b2.text
+        b2_data = b2.json()
+        assert b2_data["prior_cancellation_fee_added"] == 45.0
+        assert b2_data["final_fare"] == 195.0
+        assert client.get("/api/auth/me", headers=_auth_header(cust_token)).json()["user"]["pending_cancellation_fee"] == 0.0
+
+        cancel2 = client.post(f"/api/bookings/{b2_data['id']}/cancel", headers=_auth_header(cust_token))
+        assert cancel2.status_code == 200
+        assert cancel2.json()["cancellation_fee"] == 0.0
+        assert client.get("/api/auth/me", headers=_auth_header(cust_token)).json()["user"]["pending_cancellation_fee"] == 45.0
+
+        # Admin edits customer's pending cancellation fee to Rs. 20
+        adm_cust = client.patch(
+            f"/api/admin/customers/{cust_id}",
+            headers=_auth_header(admin_token),
+            json={"pending_cancellation_fee": 20.0},
+        )
+        assert adm_cust.status_code == 200
+        assert adm_cust.json()["pending_cancellation_fee"] == 20.0
+
+        # 4. Booking #3 tests en-route stop timer (1m free, 4m stop => 3 * 15 = Rs. 45 extra)
+        b3 = client.post(
+            "/api/bookings",
+            headers=_auth_header(cust_token),
+            json={
+                "service_type": "bike_ride",
+                "pickup_zone": "Mansehra — Punjab Chowk",
+                "pickup_address": "Punjab Chowk",
+                "drop_zone": "Mansehra — Pakhwalan (Pakhwal Chowk)",
+                "drop_address": "Pakhwalan",
+                "distance_km": 2.0,
+                "payment_method": "cash",
+                "offer_fare": 140,
+            },
+        )
+        assert b3.status_code == 201, b3.text
+        b3_id = b3.json()["id"]
+        assert b3.json()["prior_cancellation_fee_added"] == 20.0
+        assert b3.json()["final_fare"] == 160.0
+
+        assert client.post(f"/api/riders/jobs/{b3_id}/accept", headers=_auth_header(bike_token)).status_code == 200
+        assert (
+            client.post(
+                f"/api/riders/jobs/{b3_id}/status",
+                headers=_auth_header(bike_token),
+                json={"status": "in_progress"},
+            ).status_code
+            == 200
+        )
+        st_start = client.post(
+            f"/api/riders/jobs/{b3_id}/stop-timer",
+            headers=_auth_header(bike_token),
+            json={"action": "start"},
+        )
+        assert st_start.status_code == 200, st_start.text
+        assert st_start.json()["stop_timer_started_at"] is not None
+
+        st_set = client.post(
+            f"/api/riders/jobs/{b3_id}/stop-timer",
+            headers=_auth_header(bike_token),
+            json={"action": "set", "stop_minutes": 4},
+        )
+        assert st_set.status_code == 200, st_set.text
+        st_data = st_set.json()
+        assert st_data["stop_timer_started_at"] is None
+        assert st_data["enroute_stop_minutes"] == 4
+        assert st_data["enroute_stop_charge"] == 45.0
+        assert st_data["final_fare"] == 205.0
+
+        # 5. Admin toggles BOTH features OFF -> Stop Timer blocked & Arrival Cancellation Penalty Rs. 0
+        for k, v in (("cancellation_fee_enabled", "false"), ("stop_wait_timer_enabled", "false")):
+            client.put(f"/api/admin/settings/{k}", headers=_auth_header(admin_token), json={"value": v})
+
+        st_off = client.post(
+            f"/api/riders/jobs/{b3_id}/stop-timer",
+            headers=_auth_header(bike_token),
+            json={"action": "start"},
+        )
+        assert st_off.status_code == 400
+        assert (
+            client.post(
+                f"/api/riders/jobs/{b3_id}/status",
+                headers=_auth_header(bike_token),
+                json={"status": "completed"},
+            ).status_code
+            == 200
+        )
+
+        # Arrived cancellation charges 0 when toggled OFF
+        b4 = client.post(
+            "/api/bookings",
+            headers=_auth_header(cust_token),
+            json={
+                "service_type": "bike_ride",
+                "pickup_zone": "Mansehra — Punjab Chowk",
+                "pickup_address": "Punjab Chowk",
+                "drop_zone": "Mansehra — Potha (Pakhwal / Ghazikot)",
+                "drop_address": "Potha",
+                "distance_km": 2.0,
+                "payment_method": "cash",
+                "offer_fare": 150,
+            },
+        )
+        assert b4.status_code == 201
+        b4_id = b4.json()["id"]
+        assert client.post(f"/api/riders/jobs/{b4_id}/accept", headers=_auth_header(bike_token)).status_code == 200
+        assert (
+            client.post(
+                f"/api/riders/jobs/{b4_id}/status",
+                headers=_auth_header(bike_token),
+                json={"status": "arrived"},
+            ).status_code
+            == 200
+        )
+        cancel4 = client.post(f"/api/bookings/{b4_id}/cancel", headers=_auth_header(cust_token))
+        assert cancel4.status_code == 200
+        assert cancel4.json()["cancellation_fee"] == 0.0
+    finally:
+        for k, v in (
+            ("cancellation_fee_enabled", "true"),
+            ("cancellation_fee_amount", "40"),
+            ("stop_wait_timer_enabled", "true"),
+            ("stop_wait_free_minutes", "2"),
+            ("stop_wait_charge_per_min", "10"),
+        ):
+            client.put(f"/api/admin/settings/{k}", headers=_auth_header(admin_token), json={"value": v})
+        client.delete(f"/api/admin/customers/{cust_id}", headers=_auth_header(admin_token))
+
+
+
 
 
 
